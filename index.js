@@ -52,6 +52,7 @@ var config={
 
     // ------------------------ 漂移观测（observeStopPointDirectionDrift）参数区 ------------------------
     // 这块是“角度漂移观测”的统一配置。你以后调参，优先改这里，不用进函数里找常量。
+    driftObserveUseDeltaTAdaptiveParams:false,//是否按估计 Δt 动态换算 windowSize/startStreak/endStreak/minFallbackSampleSize（关闭则始终用下方静态点数）
     driftObserveWindowSize:30,//窗口大小（滑动窗口）。越大越稳，越小越灵敏
     driftObserveStartStreak:5,//进入区间前，需要连续命中高阈值的点数（原来过大容易一个区间都进不去）
     driftObserveEndStreak:10,//退出区间前，需要连续命中低阈值的点数
@@ -68,9 +69,9 @@ var config={
     driftObserveAbsAngleHigh:60,//fallback（固定角度模式）进入阈值（漂移抖动场景适当降低，避免“rawCount=0”）
     driftObserveAbsAngleLow:35,//fallback（固定角度模式）退出阈值（保持滞回，避免频繁抖动开关）
 
-    driftObserveMergeDistanceThresholdMeters:40,//区间合并：中心点距离阈值（米）
+    driftObserveMergeDistanceThresholdMeters:70,//区间合并：中心点距离阈值（米）
     driftObserveMergeGapMaxMinutes:30,//区间合并：区间间隔阈值（分钟）
-    driftObserveMinStopDurationMinutes:30,//区间保留：最短时长阈值（分钟）
+    driftObserveMinStopDurationMinutes:15,//区间保留：最短时长阈值（分钟）
 
     // turnAngle 索引区间映射回 gpsPoints 时的边界微调（用于修复“区间尾部吞正常点”）
     // 表示在映射后的 gpsEndIndex 上额外向前裁剪 N 个点（默认 5：与你目前观察到的固定吞点数量一致）。
@@ -85,7 +86,7 @@ var config={
 
     // ------------------------ 低速候选（第一层，与方向漂移并列） ------------------------
     driftObserveLowSpeedCandidateEnabled:true,//是否把「窗口内低速占比」作为候选区间来源（默认开；关闭则与旧版行为一致，仅方向漂移）
-    driftObserveLowSpeedThresholdKmh:3,//原始速度低于等于该值（km/h，来自 p 解析）视为低速采样点
+    driftObserveLowSpeedThresholdKmh:5,//原始速度低于等于该值（km/h，来自 p 解析）视为低速采样点
     driftObserveLowSpeedRatioThreshold:0.65,//窗口内低速点占比达到该值则该转角索引命中低速候选
 
     // ------------------------ 运动反证（第二层） ------------------------
@@ -267,23 +268,137 @@ function createEmptyDriftObservationResult() {
 }
 
 /**
+ * 将外部传入的 Δt（秒）规范为可用于点数换算的有效值。
+ * @param {number|undefined|null} deltaTSeconds
+ * @returns {number} 有效 Δt（秒）
+ */
+function normalizeDeltaTSeconds(deltaTSeconds) {
+  const fallbackSec = 60;
+  const n = Number(deltaTSeconds);
+  if (!Number.isFinite(n) || n <= 0) {
+    return fallbackSec;
+  }
+  return Math.max(1, n);
+}
+
+/**
+ * 漂移观测“时间尺度”目标（分钟语义）。
+ * 静态 config 中的点数参数默认按 referenceDeltaTSec 理解；动态化时保持同等分钟含义，再按实际 Δt 换算回点数。
+ * @returns {{
+ *   windowMinutes:number,
+ *   startStreakMinutes:number,
+ *   endStreakMinutes:number,
+ *   minFallbackSampleMinutes:number,
+ *   referenceDeltaTSec:number
+ * }}
+ */
+function buildDriftTemporalTargetsMinutes() {
+  // 与 driftObserve* 静态点数配套的参考上报间隔（秒），用于反推“这些点数原本代表多少分钟”
+  const referenceDeltaTSec = 30;
+  const minutesPerPoint = referenceDeltaTSec / 60;
+  return {
+    windowMinutes: config.driftObserveWindowSize * minutesPerPoint,
+    startStreakMinutes: config.driftObserveStartStreak * minutesPerPoint,
+    endStreakMinutes: config.driftObserveEndStreak * minutesPerPoint,
+    minFallbackSampleMinutes: config.driftObserveMinFallbackSampleSize * minutesPerPoint,
+    referenceDeltaTSec
+  };
+}
+
+/**
+ * 把分钟语义目标换算为点数型运行参数，并做上下限保护。
+ * @param {number} deltaTSeconds 估计上报间隔（秒）
+ * @param {ReturnType<typeof buildDriftTemporalTargetsMinutes>} targets
+ * @returns {{
+ *   windowSize:number,
+ *   startStreak:number,
+ *   endStreak:number,
+ *   minFallbackSampleSize:number,
+ *   deltaTSecondsUsed:number,
+ *   targetsMinutes:ReturnType<typeof buildDriftTemporalTargetsMinutes>
+ * }}
+ */
+function deriveDriftTemporalPointParams(deltaTSeconds, targets) {
+  const dt = normalizeDeltaTSeconds(deltaTSeconds);
+  const minutesToPoints = (minutes) => Math.max(1, Math.round((minutes * 60) / dt));
+  const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+
+  return {
+    windowSize: clamp(minutesToPoints(targets.windowMinutes), 3, 60),
+    startStreak: clamp(minutesToPoints(targets.startStreakMinutes), 1, 20),
+    endStreak: clamp(minutesToPoints(targets.endStreakMinutes), 1, 30),
+    minFallbackSampleSize: clamp(minutesToPoints(targets.minFallbackSampleMinutes), 3, 100),
+    deltaTSecondsUsed: dt,
+    targetsMinutes: targets
+  };
+}
+
+/**
  * 把全局 config 里的漂移观测参数整理成“运行期配置”。
  * 你可以把这个方法理解成一个“参数适配层”：主流程只读这里，不直接散读 config。
+ * 复杂的时间尺度换算在 buildDriftTemporalTargetsMinutes / deriveDriftTemporalPointParams 中完成，此处仅拼装与覆写。
+ * @param {number|undefined|null} [deltaTSeconds] 估计上报间隔（秒）；开启 driftObserveUseDeltaTAdaptiveParams 时用于动态换算点数参数
  * @returns {{
  *  windowSize:number,startStreak:number,endStreak:number,highQuantile:number,lowQuantile:number,
  *  bandRatioMin:number,spreadMin:number,absHighScore:number,absMedianScoreMin:number,highScoreRatioTrigger:number,
  *  minFallbackSampleSize:number,absAngleHigh:number,absAngleLow:number,normalColor:string,
  *  mergeDistanceThresholdMeters:number,mergeGapMaxMinutes:number,minStopDurationMinutes:number,
  *  densityEpsMeters:number,densityMinPts:number,densitySampleTriggerCount:number,densityMaxPoints:number,densityScoreThreshold:number,
- *  densityScoreEnabled:boolean
+ *  densityScoreEnabled:boolean,
+ *  temporalAdaptationMeta:object
  * }}
  */
-function resolveDriftObservationConfig() {
+function resolveDriftObservationConfig(deltaTSeconds) {
   // 在这里做一次参数集中映射，方便后续做默认值兜底、范围裁剪等扩展。
+  const staticWindowSize = config.driftObserveWindowSize;
+  const staticStartStreak = config.driftObserveStartStreak;
+  const staticEndStreak = config.driftObserveEndStreak;
+  const staticMinFallbackSampleSize = config.driftObserveMinFallbackSampleSize;
+
+  const useAdaptive = config.driftObserveUseDeltaTAdaptiveParams !== false;
+  let windowSize = staticWindowSize;
+  let startStreak = staticStartStreak;
+  let endStreak = staticEndStreak;
+  let minFallbackSampleSize = staticMinFallbackSampleSize;
+
+  let temporalAdaptationMeta = {
+    enabled: false,
+    deltaTSecondsInput: deltaTSeconds ?? null,
+    static: {
+      windowSize: staticWindowSize,
+      startStreak: staticStartStreak,
+      endStreak: staticEndStreak,
+      minFallbackSampleSize: staticMinFallbackSampleSize
+    },
+    adapted: null
+  };
+
+  if (useAdaptive) {
+    const targets = buildDriftTemporalTargetsMinutes();
+    const adapted = deriveDriftTemporalPointParams(deltaTSeconds, targets);
+    windowSize = adapted.windowSize;
+    startStreak = adapted.startStreak;
+    endStreak = adapted.endStreak;
+    minFallbackSampleSize = adapted.minFallbackSampleSize;
+    temporalAdaptationMeta = {
+      enabled: true,
+      deltaTSecondsInput: deltaTSeconds ?? null,
+      deltaTSecondsUsed: adapted.deltaTSecondsUsed,
+      targetsMinutes: adapted.targetsMinutes,
+      static: temporalAdaptationMeta.static,
+      adapted: {
+        windowSize: adapted.windowSize,
+        startStreak: adapted.startStreak,
+        endStreak: adapted.endStreak,
+        minFallbackSampleSize: adapted.minFallbackSampleSize
+      }
+    };
+  }
+
   return {
-    windowSize: config.driftObserveWindowSize,
-    startStreak: config.driftObserveStartStreak,
-    endStreak: config.driftObserveEndStreak,
+    windowSize,
+    startStreak,
+    endStreak,
     highQuantile: config.driftObserveHighQuantile,
     lowQuantile: config.driftObserveLowQuantile,
     bandRatioMin: config.driftObserveBandRatioMin,
@@ -291,7 +406,8 @@ function resolveDriftObservationConfig() {
     absHighScore: config.driftObserveAbsHighScore,
     absMedianScoreMin: config.driftObserveAbsMedianScoreMin,
     highScoreRatioTrigger: config.driftObserveHighScoreRatioTrigger,
-    minFallbackSampleSize: config.driftObserveMinFallbackSampleSize,
+    minFallbackSampleSize,
+    temporalAdaptationMeta,
     absAngleHigh: config.driftObserveAbsAngleHigh,
     absAngleLow: config.driftObserveAbsAngleLow,
     normalColor: "#8a8f98",
@@ -680,17 +796,18 @@ function buildMotionRejectMetrics(range, gpsPoints, driftConfig) {
  * 你可以把这个方法看成一个“诊断面板生成器”：输入原始 gps 点，输出转角序列、候选区间和阈值元信息。
  * 注意：这个方法的入参/出参是稳定接口，内部即使重构也不应该改外部调用方式。
  * @param {Array<{lat:number,lng:number,currentTime:string}>} gpsPoints GPS 轨迹点数组
+ * @param {number|undefined|null} [deltaTSeconds] 估计上报间隔（秒），用于按 Δt 动态换算部分点数型参数
  * @returns {{vectorAngleFromXAxisSeries:Array,turnAngleSeries:Array,driftIntervals:Array,mergedDriftIntervals:Array,thresholdMeta?:Object}}
  */
-function observeStopPointDirectionDrift(gpsPoints) {
+function observeStopPointDirectionDrift(gpsPoints, deltaTSeconds) {
   // 第0步：先做最基础的输入保护，避免后面向量计算越界。
   if (!Array.isArray(gpsPoints) || gpsPoints.length < 3) {
     console.log("角度漂移观测：点位不足3个，无法计算连续向量角度。");
     return createEmptyDriftObservationResult();
   }
 
-  // 第1步：把全局配置收口到一个局部对象，后面统一从 driftConfig 读取参数。
-  const driftConfig = resolveDriftObservationConfig();
+  // 第1步：把全局配置收口到一个局部对象，后面统一从 driftConfig 读取参数（含可选 Δt 动态换算）。
+  const driftConfig = resolveDriftObservationConfig(deltaTSeconds);
 
   const roundAngle = (angle) => Number(angle.toFixed(6));
   const normalizeAngle = (angle) => {
@@ -1590,11 +1707,27 @@ async function optimize(riginalGpsPoints) {
   //去除噪点
   gpsPoints = noiseRecognitionFilter(gpsPoints);
 
+  const dtEst = estimateDeltaTSeconds(gpsPoints);
+  console.log("[Δt估计]", dtEst);
+
   const {
     turnAngleSeries,
     mergedDriftIntervals,
     thresholdMeta: driftObservationMeta
-  } = observeStopPointDirectionDrift(gpsPoints);
+  } = observeStopPointDirectionDrift(gpsPoints, dtEst.deltaTSeconds);
+
+  const driftCfgPreview = resolveDriftObservationConfig(dtEst.deltaTSeconds);
+  console.log("[Δt动态参数]", {
+    useAdaptive: config.driftObserveUseDeltaTAdaptiveParams !== false,
+    deltaTSeconds: dtEst.deltaTSeconds,
+    temporalAdaptationMeta: driftCfgPreview.temporalAdaptationMeta,
+    runtime: {
+      windowSize: driftCfgPreview.windowSize,
+      startStreak: driftCfgPreview.startStreak,
+      endStreak: driftCfgPreview.endStreak,
+      minFallbackSampleSize: driftCfgPreview.minFallbackSampleSize
+    }
+  });
 
   // 第一阶段：----------------------------------------------寻找停留点
   var finalPoints = []; // 存储最终的轨迹点（混合语义：普通点保留，停留段替换成质心）
@@ -2523,6 +2656,183 @@ function calculateMilliseconds(time1, time2) {
   // 计算两个日期之间的毫秒值差异
   let milliseconds = Math.abs(date2 - date1);
   return milliseconds;
+}
+
+/**
+ * 从相邻点时间差序列中估计主上报间隔 Δt（秒）。
+ * 采用「主频识别 + 容差筛选 + MAD 鲁棒过滤 + 上下限夹紧」，长断档不参与主频估计。
+ * 参数均为函数内局部常量，不接入全局 config。
+ * @param {Array<{currentTime?:string}>} points GPS 点序列（需已按时间排序）
+ * @returns {{
+ *   deltaTSeconds:number,
+ *   dtRaw:number|null,
+ *   modeDt:number|null,
+ *   sampleCount:number,
+ *   inlierCount:number,
+ *   outlierCount:number,
+ *   parseFailCount:number,
+ *   fallbackReason:string|null,
+ *   stats:object
+ * }}
+ */
+function estimateDeltaTSeconds(points) {
+  const dtMinSec = 1;// 相邻间隔下限（秒），过滤重复时间戳与亚秒级噪声
+  const dtExploreMaxSec = 1800;// 主频探索上限（秒），超过此值的间隔视为断档，不参与 mode 估计
+  const madK = 3;// MAD 鲁棒过滤倍数，越大保留的 inlier 越宽松
+  const dtMaxSec = 600;// 最终 Δt 上限（秒），防止异常主频把结果拉得过大
+  const fallbackDeltaTSec = 60;// 样本不足或过滤失败时的保底 Δt（秒）
+  const minInlierForEstimate = 3;// 参与估计所需的最少有效间隔数
+  const binWidthSec = 1;// 直方图分箱宽度（秒），用于识别主上报间隔峰值
+
+  const emptyStats = {
+    dtMinSec,
+    dtExploreMaxSec,
+    dtMaxSec,
+    madK,
+    modeToleranceSec: null,
+    madThresholdSec: null
+  };
+
+  const fail = (reason, extra = {}) => ({
+    deltaTSeconds: fallbackDeltaTSec,
+    dtRaw: null,
+    modeDt: null,
+    sampleCount: 0,
+    inlierCount: 0,
+    outlierCount: 0,
+    parseFailCount: extra.parseFailCount ?? 0,
+    fallbackReason: reason,
+    stats: { ...emptyStats, ...extra.stats }
+  });
+
+  if (!Array.isArray(points) || points.length < 2) {
+    return fail("insufficient_points");
+  }
+
+  const dtAll = [];
+  let parseFailCount = 0;
+  for (let i = 1; i < points.length; i++) {
+    const t1 = points[i - 1]?.currentTime;
+    const t2 = points[i]?.currentTime;
+    if (!t1 || !t2) {
+      parseFailCount++;
+      continue;
+    }
+    const ms = calculateMilliseconds(t1, t2);
+    if (!Number.isFinite(ms) || ms <= 0) {
+      parseFailCount++;
+      continue;
+    }
+    const sec = ms / 1000;
+    if (sec >= dtMinSec) {
+      dtAll.push(sec);
+    }
+  }
+
+  const sampleCount = dtAll.length;
+  if (sampleCount < minInlierForEstimate) {
+    return fail("insufficient_intervals", {
+      parseFailCount,
+      stats: { ...emptyStats, sampleCount, exploreCount: 0 }
+    });
+  }
+
+  const parseFailRatio = parseFailCount / Math.max(1, points.length - 1);
+  const explore = dtAll.filter(d => d <= dtExploreMaxSec);
+  const exploreCount = explore.length;
+
+  if (exploreCount < minInlierForEstimate) {
+    return fail("insufficient_explore_intervals", {
+      parseFailCount,
+      stats: { ...emptyStats, sampleCount, exploreCount, parseFailRatio }
+    });
+  }
+
+  const medianOf = (arr) => {
+    const s = [...arr].sort((a, b) => a - b);
+    const mid = Math.floor(s.length / 2);
+    return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+  };
+
+  const madOf = (arr, med) => {
+    const dev = arr.map(v => Math.abs(v - med));
+    return medianOf(dev);
+  };
+
+  const histogramMode = (values, binW) => {
+    const bins = new Map();
+    for (const v of values) {
+      const key = Math.round(v / binW) * binW;
+      bins.set(key, (bins.get(key) || 0) + 1);
+    }
+    let bestKey = values[0];
+    let bestCount = 0;
+    for (const [key, count] of bins) {
+      if (count > bestCount || (count === bestCount && key < bestKey)) {
+        bestCount = count;
+        bestKey = key;
+      }
+    }
+    return bestKey;
+  };
+
+  const modeDt = histogramMode(explore, binWidthSec);
+  const modeToleranceSec = Math.max(2, 0.2 * modeDt);
+  const afterMode = explore.filter(
+    d => Math.abs(d - modeDt) <= modeToleranceSec
+  );
+
+  let inlier = afterMode.length >= minInlierForEstimate ? afterMode : explore;
+  const med = medianOf(inlier);
+  const mad = madOf(inlier, med);
+  const madScale = 1.4826;
+  const madThresholdSec = madK * madScale * mad;
+
+  if (mad > 0 && inlier.length >= minInlierForEstimate) {
+    inlier = inlier.filter(d => Math.abs(d - med) <= madThresholdSec);
+  }
+
+  const inlierCount = inlier.length;
+  const outlierCount = sampleCount - inlierCount;
+
+  if (inlierCount < minInlierForEstimate) {
+    return fail("insufficient_inliers_after_filter", {
+      parseFailCount,
+      stats: {
+        ...emptyStats,
+        sampleCount,
+        exploreCount,
+        modeDt,
+        modeToleranceSec,
+        madThresholdSec,
+        parseFailRatio
+      }
+    });
+  }
+
+  const dtRaw = medianOf(inlier);
+  const deltaTSeconds = Math.min(dtMaxSec, Math.max(dtMinSec, dtRaw));
+
+  return {
+    deltaTSeconds,// 最终 Δt（秒），已做 [dtMinSec, dtMaxSec] 夹紧，供后续动态参数换算
+    dtRaw,// 过滤后 inlier 的中位数，夹紧前的原始估计值
+    modeDt,// 直方图主频间隔（秒），反映设备最常见上报周期
+    sampleCount,// 有效相邻间隔总数（dt >= dtMinSec）
+    inlierCount,// 通过 mode + MAD 过滤后保留的间隔数
+    outlierCount,// 被剔除的异常间隔数（sampleCount - inlierCount）
+    parseFailCount,// currentTime 缺失或无法解析的相邻点对数
+    fallbackReason: null,// 正常估计时为 null；降级时见 fail() 返回的原因码
+    stats: {
+      dtMinSec,
+      dtExploreMaxSec,
+      dtMaxSec,
+      madK,
+      modeToleranceSec,
+      madThresholdSec,
+      exploreCount,
+      parseFailRatio: parseFailRatio > 0.1 ? parseFailRatio : undefined
+    }
+  };
 }
 
 /**
