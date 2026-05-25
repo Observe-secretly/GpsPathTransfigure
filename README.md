@@ -66,6 +66,8 @@
 
 解析失败（缺字段、长度不是 14、非法十六进制）时，该点相关扩展字段为 `null`，`pParseOk` 为 `false`，停留主流程仍可继续，但依赖 `p` 的低速/反证能力会减弱。
 
+**常见异常占位（仅卫星有效）**：部分轨迹仅上报卫星数，hex 形如 `00000000000015`（前 12 位全 0，末 2 位为卫星数）。此类点解码后 `rawSpeed=0` 且 `pParseOk` 仍可能为 `true`，不能单靠解析成功与否判断载荷是否可用；库会在 `optimize` 内按占位模式自动降级（见下文「p 载荷异常与运行期降级」）。
+
 ## 插件使用
 
 ### 安装
@@ -124,6 +126,7 @@ const { finalPoints, trajectoryPoints, stopPoints, segmentInfo } = result;
 
 - 停留点时空建模：基于**方向漂移特征**识别停留候选区间，并通过**时长阈值 + 区间合并（距离/时间间隔）**稳定停留段。
 - **上报间隔 Δt 自适应（可选）**：自动估计相邻点主上报间隔，并按 Δt 动态换算 `windowSize` / `startStreak` / `endStreak` / `minFallbackSampleSize`，使“点数参数”在不同采样频率下保持相近的时间尺度（见下文「Δt 动态参数适配」）。
+- **p 载荷异常自动降级**：当 `p` 缺失或「仅卫星占位」占比过高时，本次 `optimize` 自动关闭低速候选与运动反证，仅保留方向漂移主通道（见下文「p 载荷异常与运行期降级」）。
 - 时空聚类二次判定：对停留候选区间做**密度聚类（DBSCAN）**与密度评分，释放低密度误判区间（更抗抖动/漂移）。
 - 轨迹鲁棒降噪：包含原始噪声过滤、**IQR（四分位距）**异常跳点识别与处理（剔除毛刺/降低里程失真）。
 - 轨迹分段：输出 `motion/stopped` 结构化分段，支持业务端直接消费。
@@ -133,13 +136,14 @@ const { finalPoints, trajectoryPoints, stopPoints, segmentInfo } = result;
 
 ## 算法与建模流程
 
-`optimize` 的主流程为：噪声过滤 -> **Δt 估计** -> 停留区间观测（可带 Δt 动态参数） -> 停留替换建模 -> 里程速度计算 -> 可选补偿 -> 异常剔除/切段 -> 轨迹拼接 -> 分段输出。
+`optimize` 的主流程为：噪声过滤 -> **Δt 估计** -> **p 载荷质量评估（可选降级）** -> 停留区间观测（可带 Δt 动态参数） -> 停留替换建模 -> 里程速度计算 -> 可选补偿 -> 异常剔除/切段 -> 轨迹拼接 -> 分段输出。
 
 ```mermaid
 flowchart TD
   inputGps[InputGpsPoints] --> noiseFilter[NoiseRecognitionFilter]
   noiseFilter --> estimateDt[EstimateDeltaT]
-  estimateDt --> driftObserve[DirectionDriftObserve]
+  estimateDt --> assessPayload[AssessGpsPayloadQuality]
+  assessPayload --> driftObserve[DirectionDriftObserve]
   driftObserve --> stopModel[StopIntervalModeling]
   stopModel --> mileageSpeed[SpeedAndMileageCalc]
   mileageSpeed --> smoothnessOpt[OptionalSmoothness]
@@ -179,6 +183,38 @@ flowchart TD
 **示例**：静态 `windowSize=30` 表示约 15 分钟窗口；若估计 Δt≈181s（约 3 分钟/点），运行期 `windowSize` 会约为 `round(15×60/181)≈5`，避免窗口覆盖整段短轨迹。
 
 关闭开关时行为与旧版一致，始终使用 `config` 中的静态点数，不进行 Δt 换算。
+
+### p 载荷异常与运行期降级
+
+部分轨迹中的 `p` 大量为 **`000000000000XX`** 异常占位：速度、方向、hdop、vdop 均为 0，仅最后一字节卫星数有效。若仍开启依赖 `p` 的增强层，会出现：
+
+- **低速候选**：`rawSpeed=0` 被当成低速，窗口内低速占比虚高，误增停留候选；
+- **运动反证**：速度/方向/质量字段不可信，反证结论失真。
+
+因此在调用 `observeStopPointDirectionDrift` **之前**，库会用 `assessGpsPayloadQuality` 统计整段轨迹的 `p` 异常占比，并按结果对**本次运行**做开关覆写（不写回全局 `config` 默认值）。
+
+**失效点判定（满足任一即计为 invalid）**
+
+| 类型 | 条件 |
+| -- | -- |
+| `p` 缺失 | 无 `p` 或空字符串 |
+| 仅卫星占位 | 14 位 hex 匹配 `^000000000000[0-9A-F]{2}$`（如 `00000000000015`） |
+
+**轨迹级降级**
+
+- `invalidRatio = invalidCount / totalPoints`
+- 当 `invalidRatio >= driftObservePayloadDegradeInvalidRatioThreshold`（默认 **0.5**）时，`shouldDegrade = true`
+- 本次运行强制：`driftObserveLowSpeedCandidateEnabled = false`、`driftObserveMotionRejectEnabled = false`
+- **不关闭**方向漂移主通道、DBSCAN 密度二次判定、时长/合并等规则（与全局配置一致）
+
+**为何不只用 `pParseOk`**
+
+占位串解码后速度为 0 仍可能 `pParseOk: true`，无法区分「真停车速度 0」与「未上报运动字段」；故用 hex 占位模式作主判据。
+
+**控制台日志（每次 `optimize`）**
+
+- `[p载荷质量]`：`missingPCount`、`satOnlyPlaceholderCount`、`invalidRatio`、`threshold`、`shouldDegrade`
+- `[p载荷降级开关]`：配置默认值 vs 本次运行期 `lowSpeedCandidateEnabled` / `motionRejectEnabled`
 
 - 停留点输出形式：停留区间点集会被替换为一个**地理质心（centroid）**点，并携带 `startPosition/endPosition/startTime/endTime/stopTimeSeconds` 等停留语义字段。
 - 密度聚类二次判定：对每个候选区间内的点做 **DBSCAN** 并计算密度分数，低于阈值则释放为普通点（避免把“漂移但不集中”的点误判为停留）。
@@ -244,6 +280,7 @@ flowchart TD
 
 | 参数                                                           | 默认值             | 含义                                                                                 |
 | ------------------------------------------------------------ | --------------- | ---------------------------------------------------------------------------------- |
+| `driftObservePayloadDegradeInvalidRatioThreshold`            | `0.5`           | p 异常点占比阈值：`p` 缺失或 `000000000000XX` 占位占比 >= 该值时，本次运行关闭低速候选与运动反证 |
 | `driftObserveUseDeltaTAdaptiveParams`                        | `false`         | 是否按估计 Δt 动态换算 `windowSize` / `startStreak` / `endStreak` / `minFallbackSampleSize` |
 | `driftObserveWindowSize`                                     | `30`            | 漂移观测窗口大小（点数；开启动态化时按分钟语义换算）                                                         |
 | `driftObserveStartStreak` / `driftObserveEndStreak`          | `5` / `10`      | 进入/退出区间连续命中点数                                                                      |
@@ -377,6 +414,7 @@ import ProgressChart from 'gpspathtransfigure/src/component/ProgressChart.vue';
 
 - `[Δt估计]`：主上报间隔、样本量、inlier/outlier 等。
 - `[Δt动态参数]`：`driftObserveUseDeltaTAdaptiveParams` 开关状态，以及静态/动态四点数参数对照（`temporalAdaptationMeta`）。
+- `[p载荷质量]` / `[p载荷降级开关]`：p 异常占位占比、是否触发降级、运行期低速/反证开关（见「p 载荷异常与运行期降级」）。
 
 ### debuggingMode.png：停留点建模调试示意
 
@@ -395,6 +433,7 @@ import ProgressChart from 'gpspathtransfigure/src/component/ProgressChart.vue';
 - 上报间隔差异大（30s / 1min / 3min 混用）：建议开启 `driftObserveUseDeltaTAdaptiveParams`，先观察 `[Δt估计]` 与 `[Δt动态参数]`，再微调静态四点数参数的时间语义。
 - 静止抖动明显：优先关注 `driftObserveWindowSize`、`driftObserveAbsAngleHigh/Low`、`driftObserveDensityScoreThreshold`。
 - 需要低速/质量门控：确保点位携带合法 `p` 载荷，并检查 `driftObserveLowSpeed*`、`driftObserveMotionReject*`。
+- `p` 仅卫星占位异常（`000000000000XX` 占比高）：无需手关开关，库会自动降级；可看 `[p载荷质量]` 确认 `shouldDegrade`，必要时调整 `driftObservePayloadDegradeInvalidRatioThreshold`（默认 0.5）。
 - 漏判“角度不怎么抖但确实停住”的场景：先别急着改方向阈值，优先把第一层的低速候选打开并调顺（`driftObserveLowSpeedCandidateEnabled`、`driftObserveLowSpeedThresholdKmh`、`driftObserveLowSpeedRatioThreshold`）。直觉上这是在补**召回（recall）**：让真实停留别漏掉。
 - 容易把拐弯/慢行/稳定行驶误判成停留：优先看第二层运动反证（`driftObserveMotionReject`*）。你可以先从 `driftObserveMotionRejectMedianSpeedKmh` 下手，再用 `Stable*Mad` 和 `quality gate`（`hdop/vdop/satelliteCount`）把“高质量稳定运动段”稳稳放回去。直觉上这是在提**精确（precision）**：把误停留释放出来。
 - 行驶为主且抖动轻微：保持默认漂移参数，重点调整 `IQRThreshold` 与 `pathColorOptimize`。

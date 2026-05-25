@@ -98,6 +98,9 @@ var config={
     driftObserveMotionRejectGoodVdopMax:5,//质量门控：vdop <= 该值视为好
     driftObserveMotionRejectMinSatelliteCount:6,//质量门控：卫星数 >= 该值视为好
     driftObserveMotionRejectQualityRatioThreshold:0.7,//好质量点占比 >= 该值才允许触发反证
+
+    // ------------------------ p 载荷异常降级 ------------------------
+    driftObservePayloadDegradeInvalidRatioThreshold:0.5,// p 缺失或「仅卫星占位」占比 >= 该值时，本次运行关闭低速候选与运动反证
 }
 
 /**
@@ -154,6 +157,102 @@ function parseGpsExtraPayload(p) {
   } catch (_) {
     return empty;
   }
+}
+
+/**
+ * p 异常：「仅卫星占位」hex 模式（速度/方向/hdop/vdop 全 0，仅最后一字节为卫星数）。
+ * 例：00000000000015。不能用 pParseOk 判断——解码后 rawSpeed=0 仍可能为 true。
+ */
+const PAYLOAD_SAT_ONLY_PLACEHOLDER_REGEX = /^000000000000[0-9A-F]{2}$/;
+
+/**
+ * 将点上的 p 规范为 14 位大写 hex；无法规范时返回 null。
+ * @param {unknown} p
+ * @returns {string|null}
+ */
+function normalizePayloadHex14(p) {
+  if (p === undefined || p === null) return null;
+  let hex = String(p).trim().replace(/^0x/i, "");
+  if (!hex.length) return null;
+  if (hex.length % 2 !== 0) hex = `0${hex}`;
+  if (hex.length !== 14) return null;
+  return hex.toUpperCase();
+}
+
+/**
+ * 是否命中 p 异常「仅卫星占位」模式（000000000000XX）。
+ * @param {unknown} p
+ * @returns {boolean}
+ */
+function isPayloadSatOnlyPlaceholder(p) {
+  const hex = normalizePayloadHex14(p);
+  return hex !== null && PAYLOAD_SAT_ONLY_PLACEHOLDER_REGEX.test(hex);
+}
+
+/**
+ * 评估轨迹 p 载荷是否异常占比过高，决定是否对本次运行降级（关闭低速候选 + 运动反证）。
+ * 主判据：p 缺失/空，或 hex 为 000000000000XX（仅卫星有效，运动与质量字段未有效上报）。
+ * 不使用 pParseOk：占位解码后速度仍为 0，会误触发低速候选。
+ * @param {Array<{p?:unknown}>} points 已过 normalizeGpsPointsWithPayload 的点序列
+ * @param {number} [threshold] 失效占比阈值，默认读全局 config，再兜底 0.5
+ * @returns {{
+ *   shouldDegrade:boolean,
+ *   threshold:number,
+ *   totalPoints:number,
+ *   missingPCount:number,
+ *   satOnlyPlaceholderCount:number,
+ *   invalidCount:number,
+ *   invalidRatio:number
+ * }}
+ */
+function assessGpsPayloadQuality(points, threshold) {
+  const configThreshold = Number(config.driftObservePayloadDegradeInvalidRatioThreshold);
+  const defaultThreshold = Number.isFinite(configThreshold) && configThreshold >= 0 && configThreshold <= 1
+    ? configThreshold
+    : 0.5;
+  const th = Number.isFinite(threshold) && threshold >= 0 && threshold <= 1
+    ? threshold
+    : defaultThreshold;
+
+  const totalPoints = Array.isArray(points) ? points.length : 0;
+  if (totalPoints === 0) {
+    return {
+      shouldDegrade: true,
+      threshold: th,
+      totalPoints: 0,
+      missingPCount: 0,
+      satOnlyPlaceholderCount: 0,
+      invalidCount: 0,
+      invalidRatio: 1
+    };
+  }
+
+  let missingPCount = 0;
+  let satOnlyPlaceholderCount = 0;
+  for (const point of points) {
+    const p = point?.p;
+    if (p === undefined || p === null || String(p).trim() === "") {
+      missingPCount++;
+      continue;
+    }
+    if (isPayloadSatOnlyPlaceholder(p)) {
+      satOnlyPlaceholderCount++;
+    }
+  }
+
+  const invalidCount = missingPCount + satOnlyPlaceholderCount;
+  const invalidRatio = invalidCount / totalPoints;
+  const shouldDegrade = invalidRatio >= th;
+
+  return {
+    shouldDegrade,
+    threshold: th,
+    totalPoints,
+    missingPCount,
+    satOnlyPlaceholderCount,
+    invalidCount,
+    invalidRatio
+  };
 }
 
 /**
@@ -338,6 +437,7 @@ function deriveDriftTemporalPointParams(deltaTSeconds, targets) {
  * 你可以把这个方法理解成一个“参数适配层”：主流程只读这里，不直接散读 config。
  * 复杂的时间尺度换算在 buildDriftTemporalTargetsMinutes / deriveDriftTemporalPointParams 中完成，此处仅拼装与覆写。
  * @param {number|undefined|null} [deltaTSeconds] 估计上报间隔（秒）；开启 driftObserveUseDeltaTAdaptiveParams 时用于动态换算点数参数
+ * @param {{lowSpeedCandidateEnabled?:boolean,motionRejectEnabled?:boolean}|undefined} [runtimeOverrides] 本次运行覆写（如 p 载荷异常降级），不写回全局 config
  * @returns {{
  *  windowSize:number,startStreak:number,endStreak:number,highQuantile:number,lowQuantile:number,
  *  bandRatioMin:number,spreadMin:number,absHighScore:number,absMedianScoreMin:number,highScoreRatioTrigger:number,
@@ -345,10 +445,11 @@ function deriveDriftTemporalPointParams(deltaTSeconds, targets) {
  *  mergeDistanceThresholdMeters:number,mergeGapMaxMinutes:number,minStopDurationMinutes:number,
  *  densityEpsMeters:number,densityMinPts:number,densitySampleTriggerCount:number,densityMaxPoints:number,densityScoreThreshold:number,
  *  densityScoreEnabled:boolean,
- *  temporalAdaptationMeta:object
+ *  temporalAdaptationMeta:object,
+ *  payloadRuntimeOverrides:object|null
  * }}
  */
-function resolveDriftObservationConfig(deltaTSeconds) {
+function resolveDriftObservationConfig(deltaTSeconds, runtimeOverrides) {
   // 在这里做一次参数集中映射，方便后续做默认值兜底、范围裁剪等扩展。
   const staticWindowSize = config.driftObserveWindowSize;
   const staticStartStreak = config.driftObserveStartStreak;
@@ -395,6 +496,14 @@ function resolveDriftObservationConfig(deltaTSeconds) {
     };
   }
 
+  // 运行期覆写：p 载荷异常降级等场景，仅影响本次 observe 调用，不修改全局 config 默认值。
+  const lowSpeedCandidateEnabled = runtimeOverrides?.lowSpeedCandidateEnabled !== undefined
+    ? runtimeOverrides.lowSpeedCandidateEnabled !== false
+    : config.driftObserveLowSpeedCandidateEnabled !== false;
+  const motionRejectEnabled = runtimeOverrides?.motionRejectEnabled !== undefined
+    ? runtimeOverrides.motionRejectEnabled !== false
+    : config.driftObserveMotionRejectEnabled !== false;
+
   return {
     windowSize,
     startStreak,
@@ -420,10 +529,11 @@ function resolveDriftObservationConfig(deltaTSeconds) {
     densityMaxPoints: config.driftObserveDensityMaxPoints,
     densityScoreThreshold: config.driftObserveDensityScoreThreshold,
     densityScoreEnabled: config.driftObserveDensityScoreEnabled !== false,
-    lowSpeedCandidateEnabled: config.driftObserveLowSpeedCandidateEnabled !== false,
+    lowSpeedCandidateEnabled,
     lowSpeedThresholdKmh: config.driftObserveLowSpeedThresholdKmh,
     lowSpeedRatioThreshold: config.driftObserveLowSpeedRatioThreshold,
-    motionRejectEnabled: config.driftObserveMotionRejectEnabled !== false,
+    motionRejectEnabled,
+    payloadRuntimeOverrides: runtimeOverrides ?? null,
     motionRejectMedianSpeedKmh: config.driftObserveMotionRejectMedianSpeedKmh,
     motionRejectStableSpeedMaxMadKmh: config.driftObserveMotionRejectStableSpeedMaxMadKmh,
     motionRejectStableDirectionMaxMadDeg: config.driftObserveMotionRejectStableDirectionMaxMadDeg,
@@ -797,17 +907,18 @@ function buildMotionRejectMetrics(range, gpsPoints, driftConfig) {
  * 注意：这个方法的入参/出参是稳定接口，内部即使重构也不应该改外部调用方式。
  * @param {Array<{lat:number,lng:number,currentTime:string}>} gpsPoints GPS 轨迹点数组
  * @param {number|undefined|null} [deltaTSeconds] 估计上报间隔（秒），用于按 Δt 动态换算部分点数型参数
+ * @param {{lowSpeedCandidateEnabled?:boolean,motionRejectEnabled?:boolean}|undefined} [runtimeOverrides] 本次运行覆写（p 载荷异常降级等）
  * @returns {{vectorAngleFromXAxisSeries:Array,turnAngleSeries:Array,driftIntervals:Array,mergedDriftIntervals:Array,thresholdMeta?:Object}}
  */
-function observeStopPointDirectionDrift(gpsPoints, deltaTSeconds) {
+function observeStopPointDirectionDrift(gpsPoints, deltaTSeconds, runtimeOverrides) {
   // 第0步：先做最基础的输入保护，避免后面向量计算越界。
   if (!Array.isArray(gpsPoints) || gpsPoints.length < 3) {
     console.log("角度漂移观测：点位不足3个，无法计算连续向量角度。");
     return createEmptyDriftObservationResult();
   }
 
-  // 第1步：把全局配置收口到一个局部对象，后面统一从 driftConfig 读取参数（含可选 Δt 动态换算）。
-  const driftConfig = resolveDriftObservationConfig(deltaTSeconds);
+  // 第1步：把全局配置收口到一个局部对象，后面统一从 driftConfig 读取参数（含 Δt 动态换算与运行期覆写）。
+  const driftConfig = resolveDriftObservationConfig(deltaTSeconds, runtimeOverrides);
 
   const roundAngle = (angle) => Number(angle.toFixed(6));
   const normalizeAngle = (angle) => {
@@ -1710,13 +1821,42 @@ async function optimize(riginalGpsPoints) {
   const dtEst = estimateDeltaTSeconds(gpsPoints);
   console.log("[Δt估计]", dtEst);
 
+  // p 载荷异常评估：p 缺失或仅卫星占位（000000000000XX）占比过高时，本次运行关闭低速候选与运动反证。
+  const payloadQuality = assessGpsPayloadQuality(gpsPoints);
+  console.log("[p载荷质量]", {
+    shouldDegrade: payloadQuality.shouldDegrade,
+    threshold: payloadQuality.threshold,
+    totalPoints: payloadQuality.totalPoints,
+    missingPCount: payloadQuality.missingPCount,
+    satOnlyPlaceholderCount: payloadQuality.satOnlyPlaceholderCount,
+    invalidCount: payloadQuality.invalidCount,
+    invalidRatio: Number(payloadQuality.invalidRatio.toFixed(4)),
+    rule: "missing_p_or_sat_only_placeholder"
+  });
+
+  const configLowSpeedEnabled = config.driftObserveLowSpeedCandidateEnabled !== false;
+  const configMotionRejectEnabled = config.driftObserveMotionRejectEnabled !== false;
+  const driftRuntimeOverrides = {
+    lowSpeedCandidateEnabled: payloadQuality.shouldDegrade ? false : configLowSpeedEnabled,
+    motionRejectEnabled: payloadQuality.shouldDegrade ? false : configMotionRejectEnabled
+  };
+  console.log("[p载荷降级开关]", {
+    shouldDegrade: payloadQuality.shouldDegrade,
+    threshold: payloadQuality.threshold,
+    configDefault: {
+      lowSpeedCandidateEnabled: configLowSpeedEnabled,
+      motionRejectEnabled: configMotionRejectEnabled
+    },
+    runtime: driftRuntimeOverrides
+  });
+
   const {
     turnAngleSeries,
     mergedDriftIntervals,
     thresholdMeta: driftObservationMeta
-  } = observeStopPointDirectionDrift(gpsPoints, dtEst.deltaTSeconds);
+  } = observeStopPointDirectionDrift(gpsPoints, dtEst.deltaTSeconds, driftRuntimeOverrides);
 
-  const driftCfgPreview = resolveDriftObservationConfig(dtEst.deltaTSeconds);
+  const driftCfgPreview = resolveDriftObservationConfig(dtEst.deltaTSeconds, driftRuntimeOverrides);
   console.log("[Δt动态参数]", {
     useAdaptive: config.driftObserveUseDeltaTAdaptiveParams !== false,
     deltaTSeconds: dtEst.deltaTSeconds,
