@@ -110,17 +110,19 @@ const { finalPoints, trajectoryPoints, stopPoints, segmentInfo } = result;
 
 > 目标：在静止场景中抑制高频漂移，稳定识别停留段，减少“原地乱跳”。
 
-静止高频抖动样本1
-静止高频抖动样本2
-静止高频抖动样本3
+![静止高频抖动样本1](/doc/gps_stationary_high_jitter_1.gif)
+![静止高频抖动样本2](/doc/gps_stationary_high_jitter_2.gif)
+![静止高频抖动样本3](/doc/gps_stationary_high_jitter_3.gif)
+
 
 ### B. 行驶 + 少量抖动（3 组样本）
 
 > 目标：在行驶轨迹中保留运动形态，减少轻微抖动对轨迹平滑性和里程统计的干扰。
 
-行驶低噪样本1
-行驶低噪样本2
-行驶低噪样本3
+![行驶低噪样本1](/doc/gps_moving_low_noise_1.gif)
+![行驶低噪样本2](/doc/gps_moving_low_noise_2.gif)
+![行驶低噪样本3](/doc/gps_moving_low_noise_3.gif)
+
 
 ## 核心功能特性
 
@@ -418,13 +420,15 @@ import ProgressChart from 'gpspathtransfigure/src/component/ProgressChart.vue';
 
 ### debuggingMode.png：停留点建模调试示意
 
-停留建模调试示意
+![停留建模调试示意](/doc/debuggingMode.png)
+
 
 该图用于解释停留点建模过程中的观测信号与区间判断逻辑，适合配合 `openDebug: true` 排查停留误判或漏判。
 
 ### trajectorySegmentation.png：轨迹分段示意
 
-轨迹分段示意
+![轨迹分段示意](/doc/trajectorySegmentation.png)
+
 
 该图用于展示轨迹被分解为 `motion` 与 `stopped` 段后的结构化结果，可用于时间轴、分段卡片和行为分析视图。
 
