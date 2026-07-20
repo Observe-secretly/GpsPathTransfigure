@@ -2143,10 +2143,10 @@ async function optimize(riginalGpsPoints) {
     for(let item of segmentInfo){
       if(item.type=='motion'){
         _totalMileage += item.distanceLong
-        _totalTime += item.durationLong
+        _totalTime += item.trustedDurationLong
       }
     }
-    moveAvgSpeed = calculateAvgSpeed(_totalMileage,_totalTime/1000)
+    moveAvgSpeed = _totalTime > 0 ? calculateAvgSpeed(_totalMileage,_totalTime/1000) : 0
   }
 
   // 返回处理后的轨迹点数组
@@ -3115,43 +3115,56 @@ function generateSegmentInfo(positions) {
   let movementStart = null; // 用于记录运动开始的点
   let currentPath = []; // 用于记录当前运动段的路径
 
-  let totalDistance = 0; // 用于累加运动段中的距离
-  let totalTime = 0; // 用于累加运动段中的时间
+  let totalDistance = 0; // 可信行驶距离（米）
+  let trustedTimeSeconds = 0; // 可信边时长之和（秒），用于均速
+  let pendingStopPoint = null; // 刚结束的停留点，用于把 stop→首运动点 计入下一段运动
+
+  const appendTrustedEdge = (p1, p2) => {
+    const metrics = getTrustedEdgeMetrics(p1, p2);
+    totalDistance += metrics.distanceMeters;
+    trustedTimeSeconds += metrics.durationSeconds;
+  };
+
+  const pushMotionSegment = (endPosition) => {
+    const duration = calculateMilliseconds(endPosition.currentTime, movementStart.currentTime);
+    const avgSpeed = trustedTimeSeconds > 0
+      ? (totalDistance / trustedTimeSeconds * 3.6).toFixed(2)
+      : '0.00';
+
+    result.push({
+      type: "motion",
+      path: currentPath,
+      startPosition: movementStart,
+      endPosition: {
+        lat: endPosition.lat,
+        lng: endPosition.lng,
+      },
+      duration: formatMilliseconds(duration),
+      durationLong: duration,
+      trustedDurationLong: trustedTimeSeconds * 1000,
+      startTime: movementStart.currentTime,
+      endTime: endPosition.currentTime,
+      distance: formatDistance(totalDistance),
+      distanceLong: totalDistance,
+      averageSpeed: `${avgSpeed} km/h`,
+    });
+
+    movementStart = null;
+    currentPath = [];
+    totalDistance = 0;
+    trustedTimeSeconds = 0;
+  };
 
   positions.forEach((position, index) => {
     // 判断是否是停留点
     if (position.startPosition && position.endPosition) {
-      // 如果之前有运动点，先将运动段添加到结果中
+      // 如果之前有运动点，先把「末运动点→停留点」计入，再收口运动段
       if (movementStart != null) {
-        let duration = calculateMilliseconds(
-          positions[index - 1].currentTime,
-          movementStart.currentTime
-        );
-        const avgSpeed = (totalDistance / totalTime * 3.6).toFixed(2) // 计算平均速度
-
-        result.push({
-          type: "motion",
-          path: currentPath, // 添加当前路径
-          startPosition: movementStart,
-          endPosition: {
-            lat: positions[index - 1].lat,
-            lng: positions[index - 1].lng,
-          },
-          duration: formatMilliseconds(duration), // 计算运动持续时间
-          durationLong:duration,
-          startTime: movementStart.currentTime,
-          endTime: positions[index - 1].currentTime,
-          distance: formatDistance(totalDistance), // 累加距离
-          distanceLong:totalDistance,
-          averageSpeed: `${avgSpeed} km/h`, // 平均速度
-        });
-
-        movementStart = null; // 重置运动开始点
-        currentPath = []; // 重置当前路径
-
-        totalDistance = 0; // 重置总距离
-        totalTime = 0; // 重置总时间
+        appendTrustedEdge(positions[index - 1], position);
+        pushMotionSegment(positions[index - 1]);
       }
+
+      pendingStopPoint = position;
 
       // 处理停留点
       result.push({
@@ -3167,39 +3180,22 @@ function generateSegmentInfo(positions) {
       // 如果是运动点
       if (!movementStart) {
         movementStart = {...position};
-        currentPath.push(movementStart); // 添加当前点到路径中
+        currentPath.push(movementStart);
+        // 停留结束后的首个运动点：把「停留点→首运动点」计入新运动段
+        if (pendingStopPoint) {
+          appendTrustedEdge(pendingStopPoint, position);
+          pendingStopPoint = null;
+        }
       } else {
-        // 累加每个点之间的距离，并限制为2位小数
-        totalDistance += parseFloat(
-          calculateDistance(
-            { lat: positions[index - 1].lat, lng: positions[index - 1].lng },
-            { lat: position.lat, lng: position.lng }
-          )
-        );
-        totalTime += calculateMilliseconds(position.currentTime, positions[index - 1].currentTime)/1000;
-        currentPath.push({...position}); // 添加当前点到路径中
+        appendTrustedEdge(positions[index - 1], position);
+        currentPath.push({...position});
       }
     }
   });
 
   // 处理最后一段运动，如果最后一个点是运动点
   if (movementStart) {
-      const lastPosition = positions[positions.length - 1];
-      let duration = calculateMilliseconds(lastPosition.currentTime, movementStart.currentTime);
-      const avgSpeed = (totalDistance / totalTime * 3.6).toFixed(2)
-      
-      result.push({
-          type: 'motion',
-          startPosition: movementStart,
-          endPosition: { lat: lastPosition.lat, lng: lastPosition.lng },
-          duration: formatMilliseconds(duration), // 计算运动持续时间
-          durationLong:duration,
-          startTime: movementStart.currentTime,
-          endTime: lastPosition.currentTime,
-          distance: formatDistance(totalDistance), // 累加最后的总距离
-          distanceLong:totalDistance,
-          averageSpeed: `${avgSpeed} km/h` // 平均速度
-      });
+    pushMotionSegment(positions[positions.length - 1]);
   }
 
   //由于降噪的原因，会导致停留点的开始时间和结束时间与实际不符。
@@ -3237,18 +3233,44 @@ function generateSegmentInfo(positions) {
 }
 
 /**
- * 计算两点之间的速度(公里/小时)
+ * 是否为合成/虚拟轨迹点（补点、虚线连接等），不参与可信行驶里程
+ */
+function isSyntheticEdgePoint(point) {
+  return !!(point && (point.type === 'add' || point.type === 'drift'));
+}
+
+/**
+ * 计算相邻两点的可信行驶边指标（与 totalMileage 口径一致）
+ * @returns {{ distanceMeters: number, durationSeconds: number, speedKmh: number }}
+ */
+function getTrustedEdgeMetrics(p1, p2) {
+  const empty = { distanceMeters: 0, durationSeconds: 0, speedKmh: 0 };
+  if (!p1 || !p2) return empty;
+  if (isSyntheticEdgePoint(p1) || isSyntheticEdgePoint(p2)) return empty;
+
+  const distanceMeters = parseFloat(calculateDistance(p1, p2)) || 0;
+  const durationSeconds = calculateMilliseconds(p1.currentTime, p2.currentTime) / 1000;
+
+  if (distanceMeters <= 0 || durationSeconds <= 0) {
+    return empty;
+  }
+
+  const speedKmh = (distanceMeters / durationSeconds) * 3.6;
+  if (speedKmh >= config.limitSpeed) {
+    return empty;
+  }
+
+  return { distanceMeters, durationSeconds, speedKmh };
+}
+
+/**
+ * 计算两点之间的速度(公里/小时)。不可信边返回 0。
  * @param {*} point1 
  * @param {*} point2 
  * @returns 
  */
 async function calculateSpeed(point1, point2) {
-  var distance = calculateDistance(point1, point2); // 计算两点间的距离（米）
-  var timeDiff = calculateMilliseconds(point1.currentTime, point2.currentTime) / 1000; // 时间差（秒）
-  if(distance>0&&timeDiff>0){
-    return (distance/ timeDiff)*3.6; // 速度（公里/小时）
-  }
-  return 0;
+  return getTrustedEdgeMetrics(point1, point2).speedKmh;
 }
 
 /**
@@ -3259,26 +3281,10 @@ async function calculateSpeed(point1, point2) {
 async function calculateSpeedAndMileage(points) {
   let totalMileage = 0
   for (let i = 0; i < points.length-1; i++) {
-    //速度
-    if(points[i].type=='add'||points[i].type=='drift' || points[i+1].type=='add'||points[i+1].type=='drift'){//如果两个点都是添加进去的点，那就不计算速度
-      points[i].speed=0;
-      continue
-    }else{
-      let speed = await calculateSpeed(points[i], points[i + 1])
-      points[i].speed=speed;
-      if(speed<config.limitSpeed){
-        points[i].speed=speed;
-      }else{
-        points[i].speed=0;
-        //速度异常的话可能是漂移点，所以往后走计算总里程了
-        continue
-      }
-      
-    }
-    //里程
-    let mileage = calculateDistance(points[i], points[i + 1])
-    points[i].mileage=mileage;
-    totalMileage+=parseFloat(mileage)
+    const metrics = getTrustedEdgeMetrics(points[i], points[i + 1])
+    points[i].speed = metrics.speedKmh
+    points[i].mileage = metrics.distanceMeters
+    totalMileage += metrics.distanceMeters
   }
   return Number((totalMileage).toFixed(2));
 }
