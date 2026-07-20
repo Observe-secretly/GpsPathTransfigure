@@ -3219,9 +3219,16 @@ function generateSegmentInfo(positions) {
         // 处理endPosition
         item.endPosition = result[index + 1].startPosition;
       }
-      
-      // 重新计算停留时间（秒）
-      item.stopTimeSeconds = formatMilliseconds(calculateMilliseconds(item.startTime, item.endTime));
+    }
+
+    // 展示时长与 startTime/endTime 保持一致（停留段修正时间后需同步刷新 duration）
+    if (item.startTime && item.endTime) {
+      const durationMs = calculateMilliseconds(item.startTime, item.endTime);
+      item.durationLong = durationMs;
+      item.duration = formatMilliseconds(durationMs);
+      if (item.type === 'stopped') {
+        item.stopTimeSeconds = item.duration;
+      }
     }
   });
 
