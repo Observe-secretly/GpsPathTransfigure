@@ -10,6 +10,10 @@ export function createEmptyDriftObservationResult() {
     turnAngleSeries: [],
     driftIntervals: [],
     mergedDriftIntervals: [],
-    thresholdMeta: {}
+    stepGates: [],
+    debugDetails: null,
+    thresholdMeta: {
+      intervalFates: []
+    }
   };
 }

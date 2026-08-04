@@ -56,7 +56,7 @@ let config ={
     samplePointsNum:200,//轨迹采样数。用于控制返回值samplePoints的长度。samplePoints用于渲染轨迹使用
 
     useUniApp:false,//此处如果为true，则代表使用uniapp环境，一些网络请求会以uniapp的方式进行调用
-    openDebug:false,//开启调试后打印调试信息
+    openDebug:false,//开启调试后挂载 result.trace（各阶段 diagnostics）
 
     // 内部调试用：管线阶段 + drift 子步骤开关（默认全开）。demo 调试窗会动态改这里。
     // required 阶段关掉也会强制跑；skippable 关掉才真正旁路。正式业务别当生产调参。

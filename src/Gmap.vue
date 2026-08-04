@@ -4,11 +4,15 @@
         <TrajectoryPanel :mode="trajectoryViewMode" :collapsed="isSidePanelCollapsed" :segments="segmentInfoData"
             @changeMode="setTrajectoryViewMode" @toggleCollapsed="toggleSidePanel" />
 
-        <StopPointDebugPanel
-            :turnAngleSeries="turnAngleSeries"
+        <PipelineControlPanel
+            :trace="optimizeTrace"
             :driftObservationMeta="driftObservationMeta"
             :rerunning="stageFlagsRerunning"
             @stageFlagsChange="handleStageFlagsChange"
+        />
+        <StopPointDebugPanel
+            :turnAngleSeries="turnAngleSeries"
+            :driftObservationMeta="driftObservationMeta"
         />
 
         <div class="map-legend">
@@ -50,6 +54,7 @@
     import { ref, onMounted, watch } from 'vue';
     import TrajectoryPanel from './component/TrajectoryPanel.vue';
     import StopPointDebugPanel from './component/StopPointDebugPanel.vue';
+    import PipelineControlPanel from './component/debug/PipelineControlPanel.vue';
     import ProgressChart from './component/ProgressChart.vue';
     import GpsPathTransfigure from "/src/lib/index.ts"
     import chroma from "chroma-js";
@@ -85,6 +90,7 @@
 
     const turnAngleSeries = ref([])
     const driftObservationMeta = ref(null)
+    const optimizeTrace = ref(null)
     const stageFlagsRerunning = ref(false)
     /** 缓存 AdvancedMarkerElement 构造器，调试重跑时重建停留点用 */
     let AdvancedMarkerElementCtor = null
@@ -296,7 +302,8 @@
       avgSpeed: speed_avg,
       totalMileage: mileage_total,
       turnAngleSeries: turn_angle_series,
-      driftObservationMeta: drift_observation_meta
+      driftObservationMeta: drift_observation_meta,
+      trace
     } = staticPoints;
     moveAvgSpeed.value = move_avg_speed
     avgSpeed.value = speed_avg
@@ -305,6 +312,7 @@
     playPoints = finalPoints
     turnAngleSeries.value = Array.isArray(turn_angle_series) ? turn_angle_series : []
     driftObservationMeta.value = drift_observation_meta || null
+    optimizeTrace.value = trace || null
     optimizedTrajectoryPoints = trajectoryPoints || []
     return { stopPoints }
   }

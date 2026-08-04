@@ -1,6 +1,11 @@
 <template>
-  <button class="stoppoint-debug-button" type="button" @click="toggleDebug">
-    调试数据
+  <button
+    v-if="!debugVisible"
+    class="stoppoint-debug-button"
+    type="button"
+    @click="toggleDebug"
+  >
+    数据观测
   </button>
 
   <div
@@ -9,205 +14,38 @@
     :style="{ left: `${debugPos.x}px`, top: `${debugPos.y}px` }"
   >
     <div class="stoppoint-debug-header" @mousedown="startDrag">
-      <div class="stoppoint-debug-title">停留点调试（漂移观测序列）</div>
-      <button class="stoppoint-debug-close" type="button" @click="debugVisible = false">×</button>
+      <div class="stoppoint-debug-title">数据观测（漂移 / 速度 / 阈值序列）</div>
+      <button class="stoppoint-debug-close" type="button" @click="debugVisible = false">
+        ×
+      </button>
     </div>
+
     <div class="stoppoint-debug-body">
-      <!-- 管线阶段开关：拧完会通知父组件 conf + 重跑 optimize -->
-      <div class="stoppoint-summary">
-        <div class="stoppoint-summary-title">管线阶段开关（内部调试）</div>
-        <div class="stage-flag-grid">
-          <label
-            v-for="stage in pipelineStages"
-            :key="stage.id"
-            class="stage-flag-item"
-            :title="stage.bypassNoteZh"
-          >
-            <input
-              type="checkbox"
-              :checked="localFlags[stage.id] !== false"
-              :disabled="stage.capability === 'required' || rerunning"
-              @change="onPipelineToggle(stage.id, $event.target.checked)"
-            />
-            <span class="stage-flag-label">
-              {{ stage.labelZh }}
-              <span v-if="stage.capability === 'required'" class="stage-flag-tag">必跑</span>
-            </span>
-          </label>
-        </div>
-      </div>
-
-      <!-- drift 子步骤：整阶关掉时禁用 -->
-      <div class="stoppoint-summary">
-        <div class="stoppoint-summary-title">漂移观测子步骤</div>
-        <div class="stage-flag-hint" v-if="localFlags.driftObserve === false">
-          整阶「漂移观测」已关闭，子步骤不会执行。
-        </div>
-        <div class="stage-flag-grid">
-          <label
-            v-for="step in driftSteps"
-            :key="step.id"
-            class="stage-flag-item"
-            :title="step.bypassNoteZh"
-          >
-            <input
-              type="checkbox"
-              :checked="localFlags.driftObserveSteps[step.id] !== false"
-              :disabled="
-                step.capability === 'required' ||
-                localFlags.driftObserve === false ||
-                rerunning
-              "
-              @change="onDriftStepToggle(step.id, $event.target.checked)"
-            />
-            <span class="stage-flag-label">
-              {{ step.labelZh }}
-              <span v-if="step.capability === 'required'" class="stage-flag-tag">必跑</span>
-            </span>
-          </label>
-        </div>
-        <button
-          class="stage-flag-apply"
-          type="button"
-          :disabled="rerunning || !dirty"
-          @click="applyFlags"
+      <div class="charts-scroll">
+        <div
+          v-for="chart in chartCards"
+          :key="chart.id"
+          class="stoppoint-chart-card"
         >
-          {{ rerunning ? '重跑中…' : dirty ? '应用并重跑' : '已是最新' }}
-        </button>
-      </div>
-
-      <div v-if="summary" class="stoppoint-summary">
-        <div class="stoppoint-summary-title">候选识别摘要（生效值）</div>
-        <div class="stoppoint-summary-grid">
-          <div class="stoppoint-summary-item">
-            <span class="k">低速候选开关</span>
-            <span class="v">{{ summary.lowSpeedCandidateEnabled ? '开启' : '关闭' }}</span>
+          <div class="stoppoint-chart-title">{{ chart.title }}</div>
+          <div v-if="chart.subtitle" class="stoppoint-chart-subtitle">{{ chart.subtitle }}</div>
+          <div v-if="chart.id === 'signalThreshold'" class="stoppoint-chart-legend">
+            <div>· <b>折线 Y</b>：本趟实际用于「方向滞回」判定的信号</div>
+            <div>· <b>红线 high</b>：超过则开始一段方向候选；<b>蓝线 low</b>：跌破则结束</div>
+            <div>· <b>着色</b>：仍是最终停留区间（仅对照）</div>
+            <div class="stoppoint-chart-legend-meta">{{ signalModeHint }}</div>
           </div>
-          <div class="stoppoint-summary-item">
-            <span class="k">速度阈值 km/h</span>
-            <span class="v">{{ summary.lowSpeedThresholdKmh }}</span>
+          <div class="stoppoint-chart-box">
+            <TurnAngleChart
+              :data="turnAngleSeries"
+              :valueKey="chart.valueKey"
+              :colorKey="chart.colorKey"
+              :fallbackColorKey="chart.fallbackColorKey"
+              :yMin="chart.yMin"
+              :yMax="chart.yMax"
+              :referenceLines="chart.referenceLines || []"
+            />
           </div>
-          <div class="stoppoint-summary-item">
-            <span class="k">窗口低速占比阈值</span>
-            <span class="v">{{ summary.lowSpeedRatioThreshold }}</span>
-          </div>
-          <div class="stoppoint-summary-item">
-            <span class="k">方向候选点数</span>
-            <span class="v">{{ summary.directionCandidatePoints }}</span>
-          </div>
-          <div class="stoppoint-summary-item">
-            <span class="k">低速候选点数</span>
-            <span class="v">{{ summary.lowSpeedCandidatePoints }}</span>
-          </div>
-          <div class="stoppoint-summary-item">
-            <span class="k">合并后停留候选点数</span>
-            <span class="v">{{ summary.mergedCandidatePoints }}</span>
-          </div>
-          <div class="stoppoint-summary-item">
-            <span class="k">低速新增点数</span>
-            <span class="v">{{ summary.lowSpeedOnlyPoints }}</span>
-          </div>
-          <div class="stoppoint-summary-item">
-            <span class="k">带 p 点数 / 解析成功</span>
-            <span class="v">{{ summary.withPCount }} / {{ summary.parseOkCount }}</span>
-          </div>
-          <div class="stoppoint-summary-item">
-            <span class="k">解析成功率</span>
-            <span class="v">{{ parseRatioText }}</span>
-          </div>
-          <div class="stoppoint-summary-item">
-            <span class="k">运动反证开关</span>
-            <span class="v">{{ summary.motionRejectEnabled ? '开启' : '关闭' }}</span>
-          </div>
-          <div class="stoppoint-summary-item">
-            <span class="k">运动反证释放区间数</span>
-            <span class="v">{{ summary.motionRejectedIntervalCount }}</span>
-          </div>
-          <div class="stoppoint-summary-item">
-            <span class="k">运动反证释放点数</span>
-            <span class="v">{{ summary.motionRejectedPointCount }}</span>
-          </div>
-          <div class="stoppoint-summary-item" v-if="summary.spatialGuardEnabled != null">
-            <span class="k">空间闸门</span>
-            <span class="v">{{ summary.spatialGuardEnabled ? '开启' : '关闭' }}</span>
-          </div>
-          <div class="stoppoint-summary-item" v-if="summary.densityScoreEnabled != null">
-            <span class="k">密度二次判定</span>
-            <span class="v">{{ summary.densityScoreEnabled ? '开启' : '关闭' }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="stoppoint-chart-card">
-        <div class="stoppoint-chart-title">规则阈值合并（主参考）</div>
-        <div class="stoppoint-chart-box">
-          <TurnAngleChart
-            :data="turnAngleSeries"
-            valueKey="turnAngle"
-            colorKey="driftMergedColor"
-            fallbackColorKey="displayColor"
-            :yMin="-180"
-            :yMax="180"
-          />
-        </div>
-      </div>
-      <div class="stoppoint-chart-card">
-        <div class="stoppoint-chart-title">规则阈值原始识别区间（对照）</div>
-        <div class="stoppoint-chart-box">
-          <TurnAngleChart
-            :data="turnAngleSeries"
-            valueKey="turnAngle"
-            colorKey="displayColor"
-            fallbackColorKey="displayColor"
-            :yMin="-180"
-            :yMax="180"
-          />
-        </div>
-      </div>
-      <div class="stoppoint-chart-card">
-        <div class="stoppoint-chart-title">规则漂移分数（driftScore，值越高越可能是漂移候选）</div>
-        <div class="stoppoint-chart-box">
-          <TurnAngleChart
-            :data="turnAngleSeries"
-            valueKey="driftScore"
-            colorKey="driftMergedColor"
-            fallbackColorKey="displayColor"
-          />
-        </div>
-      </div>
-      <div class="stoppoint-chart-card">
-        <div class="stoppoint-chart-title">原始速度 rawSpeed（来自 p，km/h）</div>
-        <div class="stoppoint-chart-box">
-          <TurnAngleChart
-            :data="turnAngleSeries"
-            valueKey="rawSpeed"
-            colorKey="driftMergedColor"
-            fallbackColorKey="displayColor"
-          />
-        </div>
-      </div>
-      <div class="stoppoint-chart-card">
-        <div class="stoppoint-chart-title">窗口低速占比 windowLowSpeedRatio（0~100%）</div>
-        <div class="stoppoint-chart-box">
-          <TurnAngleChart
-            :data="turnAngleSeries"
-            valueKey="windowLowSpeedRatioPct"
-            colorKey="driftMergedColor"
-            fallbackColorKey="displayColor"
-            :yMin="0"
-            :yMax="100"
-          />
-        </div>
-      </div>
-      <div class="stoppoint-chart-card">
-        <div class="stoppoint-chart-title">运动反证区间（高质量稳定运动释放）</div>
-        <div class="stoppoint-chart-box">
-          <TurnAngleChart
-            :data="turnAngleSeries"
-            valueKey="rawSpeed"
-            colorKey="motionRejectColor"
-            fallbackColorKey="driftMergedColor"
-          />
         </div>
       </div>
     </div>
@@ -215,82 +53,92 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, computed, reactive, watch } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import TurnAngleChart from './TurnAngleChart.vue';
-import {
-  getStageRegistry,
-  getDriftObserveStepRegistry,
-  DEFAULT_STAGE_FLAGS,
-  getConfig
-} from '/src/lib/index.ts';
+import { CHART_CATALOG } from './debug/debugViewModel.js';
 
 const props = defineProps({
   turnAngleSeries: { type: Array, default: () => [] },
-  driftObservationMeta: { type: Object, default: null },
-  /** 父组件重跑中时禁用按钮 */
-  rerunning: { type: Boolean, default: false }
-});
-
-const emit = defineEmits(['stageFlagsChange']);
-
-const pipelineStages = getStageRegistry();
-const driftSteps = getDriftObserveStepRegistry();
-
-function cloneDefaultFlags() {
-  const cfg = getConfig()?.stageFlags;
-  return {
-    ...DEFAULT_STAGE_FLAGS,
-    ...(cfg || {}),
-    driftObserveSteps: {
-      ...DEFAULT_STAGE_FLAGS.driftObserveSteps,
-      ...((cfg && cfg.driftObserveSteps) || {})
-    }
-  };
-}
-
-const localFlags = reactive(cloneDefaultFlags());
-const dirty = ref(false);
-
-const summary = computed(() => props.driftObservationMeta?.driftObservationSummary || null);
-
-const parseRatioText = computed(() => {
-  const s = summary.value;
-  if (!s || s.parseSuccessRatio == null) return '--';
-  return `${(s.parseSuccessRatio * 100).toFixed(1)}%`;
+  driftObservationMeta: { type: Object, default: null }
 });
 
 const debugVisible = ref(false);
 const debugPos = ref({ x: 12, y: 80 });
+
 let isDragging = false;
 let dragOffset = { x: 0, y: 0 };
 
+const useFallbackSignal = computed(() => props.driftObservationMeta?.useFallback === true);
+
+const signalValueKey = computed(() =>
+  useFallbackSignal.value ? 'fallbackSignal' : 'driftScore'
+);
+
+const signalSubtitle = computed(() => {
+  const meta = props.driftObservationMeta;
+  if (!meta) return '本图回答：方向候选是用什么信号、按什么阈值切出来的';
+  if (useFallbackSignal.value) {
+    return '本图回答：方向候选信号与阈值 · 当前为固定角度兜底模式';
+  }
+  return '本图回答：方向候选信号与阈值 · 当前为分位漂移分模式';
+});
+
+const signalModeHint = computed(() => {
+  const meta = props.driftObservationMeta;
+  if (!meta) return 'mode=--';
+  const high = Number.isFinite(meta.highThreshold)
+    ? Number(meta.highThreshold).toFixed(3)
+    : '--';
+  const low = Number.isFinite(meta.lowThreshold)
+    ? Number(meta.lowThreshold).toFixed(3)
+    : '--';
+  if (useFallbackSignal.value) {
+    const reason =
+      Array.isArray(meta.fallbackReason) && meta.fallbackReason.length
+        ? meta.fallbackReason.join(',')
+        : '--';
+    return `Y=|转角| · mode=fixed_angle_fallback · high=${high} · low=${low} · 原因=${reason}`;
+  }
+  return `Y=driftScore · mode=quantile_score · high=${high} · low=${low}`;
+});
+
+const thresholdReferenceLines = computed(() => {
+  const meta = props.driftObservationMeta;
+  if (!meta) return [];
+  const lines = [];
+  if (Number.isFinite(meta.highThreshold)) {
+    lines.push({
+      value: meta.highThreshold,
+      label: `进入阈值 high=${Number(meta.highThreshold).toFixed(3)}`,
+      color: 'rgba(220, 38, 38, 0.8)'
+    });
+  }
+  if (Number.isFinite(meta.lowThreshold)) {
+    lines.push({
+      value: meta.lowThreshold,
+      label: `退出阈值 low=${Number(meta.lowThreshold).toFixed(3)}`,
+      color: 'rgba(37, 99, 235, 0.8)'
+    });
+  }
+  return lines;
+});
+
+const chartCards = computed(() =>
+  CHART_CATALOG.map((c) => {
+    if (c.id === 'signalThreshold') {
+      return {
+        ...c,
+        valueKey: signalValueKey.value,
+        subtitle: signalSubtitle.value,
+        referenceLines: thresholdReferenceLines.value
+      };
+    }
+    return { ...c, referenceLines: [] };
+  })
+);
+
 function toggleDebug() {
   debugVisible.value = !debugVisible.value;
-}
-
-function onPipelineToggle(id, checked) {
-  localFlags[id] = checked;
-  dirty.value = true;
-}
-
-function onDriftStepToggle(id, checked) {
-  localFlags.driftObserveSteps[id] = checked;
-  dirty.value = true;
-}
-
-function applyFlags() {
-  // 拷一份纯对象给父组件，避免 reactive 代理传来传去
-  const payload = {
-    normalize: localFlags.normalize !== false,
-    noise: localFlags.noise !== false,
-    prepareContext: localFlags.prepareContext !== false,
-    driftObserve: localFlags.driftObserve !== false,
-    stopReplace: localFlags.stopReplace !== false,
-    finalize: localFlags.finalize !== false,
-    driftObserveSteps: { ...localFlags.driftObserveSteps }
-  };
-  dirty.value = false;
-  emit('stageFlagsChange', payload);
 }
 
 function startDrag(e) {
@@ -304,11 +152,9 @@ function startDrag(e) {
 
 function onDragMove(e) {
   if (!isDragging) return;
-  const nextX = e.clientX - dragOffset.x;
-  const nextY = e.clientY - dragOffset.y;
   debugPos.value = {
-    x: Math.max(8, nextX),
-    y: Math.max(8, nextY)
+    x: Math.max(8, e.clientX - dragOffset.x),
+    y: Math.max(8, e.clientY - dragOffset.y)
   };
 }
 
@@ -325,24 +171,12 @@ onUnmounted(() => {
   window.removeEventListener('mousemove', onDragMove);
   window.removeEventListener('mouseup', onDragEnd);
 });
-
-// 重跑结束后若父组件改了全局 conf，可再同步一次（可选）
-watch(
-  () => props.rerunning,
-  (v, old) => {
-    if (old === true && v === false) {
-      const next = cloneDefaultFlags();
-      Object.assign(localFlags, next);
-      localFlags.driftObserveSteps = { ...next.driftObserveSteps };
-    }
-  }
-);
 </script>
 
 <style scoped>
 .stoppoint-debug-button {
   position: fixed;
-  top: 16px;
+  top: 56px;
   right: 16px;
   z-index: 1020;
   border: 1px solid rgba(0, 0, 0, 0.08);
@@ -375,12 +209,16 @@ watch(
   resize: both;
   min-width: 480px;
   min-height: 320px;
-  max-width: calc(100vw - 120px);
-  max-height: calc(100vh - 120px);
+  max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 40px);
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .stoppoint-debug-header {
   height: 38px;
+  flex-shrink: 0;
   background: rgba(0, 0, 0, 0.72);
   color: #fff;
   display: flex;
@@ -407,100 +245,16 @@ watch(
 }
 
 .stoppoint-debug-body {
-  height: calc(100% - 60px);
+  position: relative;
+  flex: 1;
+  min-height: 0;
   background: rgba(255, 255, 255, 0.15);
-  padding: 10px;
+}
+
+.charts-scroll {
+  height: 100%;
   overflow: auto;
-}
-
-.stoppoint-summary {
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(0, 0, 0, 0.06);
-}
-
-.stoppoint-summary-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: #1f1f1f;
-  margin-bottom: 8px;
-}
-
-.stoppoint-summary-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 6px 12px;
-  font-size: 11px;
-}
-
-.stoppoint-summary-item {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  color: #374151;
-}
-
-.stoppoint-summary-item .k {
-  color: #6b7280;
-}
-
-.stoppoint-summary-item .v {
-  font-weight: 600;
-  color: #111827;
-}
-
-.stage-flag-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 6px 10px;
-}
-
-.stage-flag-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  font-size: 11px;
-  color: #374151;
-  cursor: pointer;
-}
-
-.stage-flag-label {
-  line-height: 1.35;
-}
-
-.stage-flag-tag {
-  display: inline-block;
-  margin-left: 4px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: #e5e7eb;
-  color: #4b5563;
-  font-size: 10px;
-}
-
-.stage-flag-hint {
-  font-size: 11px;
-  color: #b45309;
-  margin-bottom: 8px;
-}
-
-.stage-flag-apply {
-  margin-top: 10px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  border-radius: 8px;
-  padding: 6px 12px;
-  background: #111827;
-  color: #fff;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.stage-flag-apply:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+  padding: 10px;
 }
 
 .stoppoint-chart-card {
@@ -515,7 +269,36 @@ watch(
   font-size: 12px;
   font-weight: 600;
   color: #2f2f2f;
+  margin-bottom: 2px;
+}
+
+.stoppoint-chart-subtitle {
+  font-size: 10px;
+  color: #6b7280;
+  margin-bottom: 4px;
+  line-height: 1.35;
+}
+
+.stoppoint-chart-legend {
+  font-size: 10px;
+  color: #4b5563;
+  line-height: 1.45;
   margin-bottom: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(249, 250, 251, 0.95);
+  border: 1px solid rgba(0, 0, 0, 0.05);
+}
+
+.stoppoint-chart-legend b {
+  font-weight: 700;
+  color: #111827;
+}
+
+.stoppoint-chart-legend-meta {
+  margin-top: 4px;
+  color: #6b7280;
+  word-break: break-all;
 }
 
 .stoppoint-chart-box {

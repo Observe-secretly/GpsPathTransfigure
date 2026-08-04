@@ -7,7 +7,6 @@
 import { calculateDistance } from "../../utils/geo/distance.js";
 import { calculateGeographicalCenter } from "../../utils/geo/center.js";
 import { percentile } from "../../utils/math/stats.js";
-import { getConfig } from "../../config/index.js";
 import { mapIntervalToGps } from "./mapIntervalToGps.js";
 
 /**
@@ -132,18 +131,6 @@ export function applySpatialGuard(intervals, gpsPoints, driftConfig) {
       releasedIntervals.push({ ...interval, spatialReleaseReason: reason });
     }
   });
-
-  if (getConfig().openDebug) {
-    console.log("空间闸门区间对照", {
-      enabled: true,
-      maxStopRadiusMeters: maxRadius,
-      maxStopDisplacementMeters: maxDisplacement,
-      inputCount: list.length,
-      keptCount: keptIntervals.length,
-      releasedCount: releasedIntervals.length
-    });
-    console.table(rows);
-  }
 
   return { keptIntervals, releasedIntervals, rows };
 }

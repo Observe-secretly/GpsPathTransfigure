@@ -102,6 +102,70 @@ describe("optimize trace", () => {
     expect(result.trace.context.mergedIntervalCount).toBe(0);
   });
 
+  it("attaches structured diagnostics details for key stages", async () => {
+    await GpsPathTransfigure.conf({ openDebug: true });
+    const result = await GpsPathTransfigure.optimize(tinyPath);
+    const byStage = Object.fromEntries(result.trace.stages.map((s) => [s.stage, s]));
+
+    expect(byStage.prepareContext.details).toMatchObject({
+      payloadQuality: expect.objectContaining({
+        shouldDegrade: expect.any(Boolean),
+        invalidRatio: expect.any(Number)
+      }),
+      configDefault: expect.objectContaining({
+        lowSpeedCandidateEnabled: expect.any(Boolean),
+        motionRejectEnabled: expect.any(Boolean)
+      }),
+      runtime: expect.any(Object),
+      dtEst: expect.objectContaining({
+        deltaTSeconds: expect.any(Number)
+      })
+    });
+
+    expect(byStage.driftObserve.details).toMatchObject({
+      mergedIntervalCount: expect.any(Number),
+      adaptiveParams: expect.objectContaining({
+        deltaTSeconds: expect.any(Number),
+        runtime: expect.any(Object)
+      }),
+      intervalCounts: expect.objectContaining({
+        directionIntervalCount: expect.any(Number),
+        combinedIntervalCount: expect.any(Number),
+        spatialGuardKeptCount: expect.any(Number)
+      }),
+      threshold: expect.objectContaining({
+        thresholdMode: expect.anything()
+      }),
+      candidateSummary: expect.any(Object),
+      spatialRows: expect.any(Array),
+      motionRejectRows: expect.any(Array),
+      spatialGuard: expect.objectContaining({
+        enabled: expect.any(Boolean),
+        rows: expect.any(Array)
+      }),
+      densityRows: expect.any(Array),
+      steps: expect.any(Array)
+    });
+
+    expect(Array.isArray(result.driftObservationMeta?.intervalFates)).toBe(true);
+
+    expect(byStage.stopReplace.details).toMatchObject({
+      gpsPointsCount: expect.any(Number),
+      finalPoints: expect.any(Number),
+      stopIntervalCount: expect.any(Number),
+      unexpectedMissingCount: expect.any(Number),
+      intervalDiag: expect.any(Array)
+    });
+
+    expect(byStage.finalize.details).toMatchObject({
+      finalPoints: expect.any(Number),
+      stopPoints: expect.any(Number),
+      abnormalPointRatioExceeded: expect.any(Boolean),
+      totalMileage: expect.anything(),
+      trajectoryMileage: expect.anything()
+    });
+  });
+
   it("attaches drift stepGates in driftObserve details.steps", async () => {
     await GpsPathTransfigure.conf({ openDebug: true });
     const result = await GpsPathTransfigure.optimize(tinyPath);

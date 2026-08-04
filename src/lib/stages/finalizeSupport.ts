@@ -740,10 +740,6 @@ export function generateSegmentInfo(positions) {
     }
   });
 
-  if (getConfig().openDebug) {
-      console.log(result);
-  }
-
   return result;
 }
 
@@ -821,9 +817,6 @@ export async function calculateSpeedAndMileage(points) {
  * @returns 总里程字符串（两位小数）
  */
 export async function calculateMultipleTrajectoryMileage(trajectories) {
-  // 记录开始时间
-  const startTime = Date.now()
-  
   // 使用Promise.all并行处理多条轨迹
   const mileageResults = await Promise.all(
     trajectories.map(async (trajectory) => {
@@ -833,13 +826,6 @@ export async function calculateMultipleTrajectoryMileage(trajectories) {
   
   // 计算所有轨迹的总里程之和
   const totalMileage = mileageResults.reduce((sum, mileage) => sum + parseFloat(mileage), 0)
-  
-  // 计算耗时并输出日志
-  const endTime = Date.now()
-  const timeSpent = endTime - startTime
-  if(getConfig().openDebug){
-    console.debug(`并行计算${trajectories.length}条轨迹的速度和里程完成,总里程${totalMileage}米,共耗时${timeSpent}毫秒`)
-  }
 
   return totalMileage.toFixed(2);
 }
@@ -927,10 +913,6 @@ export async function processTrajectory(finalPoints) {
     speeds.push(finalPoints[i].speed);
   }
 
-  if(getConfig().openDebug){
-    console.log("总里程",totalMileage)
-  }
-  
   var speedRanges = await getSpeedRanges(speeds,totalMileage);
 
   var result = [];

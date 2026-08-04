@@ -19,10 +19,9 @@ import { diag } from "../types/stage.js";
 export function stagePrepareContext(input) {
   const { points, config } = input;
   const dtEst = estimateDeltaTSeconds(points);
-  console.log("[Δt估计]", dtEst);
 
   const payloadQuality = assessGpsPayloadQuality(points);
-  console.log("[p载荷质量]", {
+  const payloadQualityDetails = {
     shouldDegrade: payloadQuality.shouldDegrade,
     threshold: payloadQuality.threshold,
     totalPoints: payloadQuality.totalPoints,
@@ -31,23 +30,18 @@ export function stagePrepareContext(input) {
     invalidCount: payloadQuality.invalidCount,
     invalidRatio: Number(payloadQuality.invalidRatio.toFixed(4)),
     rule: "missing_p_or_sat_only_placeholder"
-  });
+  };
 
   const configLowSpeedEnabled = config.driftObserveLowSpeedCandidateEnabled !== false;
   const configMotionRejectEnabled = config.driftObserveMotionRejectEnabled !== false;
+  const configDefault = {
+    lowSpeedCandidateEnabled: configLowSpeedEnabled,
+    motionRejectEnabled: configMotionRejectEnabled
+  };
   const driftRuntimeOverrides = {
     lowSpeedCandidateEnabled: payloadQuality.shouldDegrade ? false : configLowSpeedEnabled,
     motionRejectEnabled: payloadQuality.shouldDegrade ? false : configMotionRejectEnabled
   };
-  console.log("[p载荷降级开关]", {
-    shouldDegrade: payloadQuality.shouldDegrade,
-    threshold: payloadQuality.threshold,
-    configDefault: {
-      lowSpeedCandidateEnabled: configLowSpeedEnabled,
-      motionRejectEnabled: configMotionRejectEnabled
-    },
-    runtime: driftRuntimeOverrides
-  });
 
   return {
     points,
@@ -58,9 +52,10 @@ export function stagePrepareContext(input) {
     },
     diagnostics: [
       diag("prepareContext", `deltaT=${dtEst.deltaTSeconds}s degrade=${payloadQuality.shouldDegrade}`, {
-        deltaTSeconds: dtEst.deltaTSeconds,
-        shouldDegrade: payloadQuality.shouldDegrade,
-        invalidRatio: payloadQuality.invalidRatio
+        dtEst,
+        payloadQuality: payloadQualityDetails,
+        configDefault,
+        runtime: driftRuntimeOverrides
       })
     ]
   };

@@ -4,11 +4,15 @@
     <TrajectoryPanel :mode="trajectoryViewMode" :collapsed="isSidePanelCollapsed" :segments="segmentInfoData"
       @changeMode="setTrajectoryViewMode" @toggleCollapsed="toggleSidePanel" />
 
-    <StopPointDebugPanel
-      :turnAngleSeries="turnAngleSeries"
+    <PipelineControlPanel
+      :trace="optimizeTrace"
       :driftObservationMeta="driftObservationMeta"
       :rerunning="stageFlagsRerunning"
       @stageFlagsChange="handleStageFlagsChange"
+    />
+    <StopPointDebugPanel
+      :turnAngleSeries="turnAngleSeries"
+      :driftObservationMeta="driftObservationMeta"
     />
 
     <div class="map-legend">
@@ -58,6 +62,7 @@ import { ref, onMounted, watch } from 'vue';
 import ProgressChart from './component/ProgressChart.vue';
 import TrajectoryPanel from './component/TrajectoryPanel.vue';
 import StopPointDebugPanel from './component/StopPointDebugPanel.vue';
+import PipelineControlPanel from './component/debug/PipelineControlPanel.vue';
 import GpsPathTransfigure from "/src/lib/index.ts"
 import chroma from "chroma-js";
 const segmentInfoData = ref([]);
@@ -90,6 +95,7 @@ let stopMarker = []
 
 const turnAngleSeries = ref([])
 const driftObservationMeta = ref(null)
+const optimizeTrace = ref(null)
 const stageFlagsRerunning = ref(false)
 const swallowDebug = ref(null)
 const showSwallowDebug = ref(false)
@@ -222,7 +228,8 @@ function applyOptimizeResult(staticPoints) {
     avgSpeed: speed_avg,
     totalMileage: mileage_total,
     turnAngleSeries: turn_angle_series,
-    driftObservationMeta: drift_observation_meta
+    driftObservationMeta: drift_observation_meta,
+    trace
   } = staticPoints;
 
   segmentInfoData.value = segmentInfo
@@ -233,6 +240,7 @@ function applyOptimizeResult(staticPoints) {
   totalMileage.value = parseFloat(mileage_total / 1000).toFixed(2)
   turnAngleSeries.value = Array.isArray(turn_angle_series) ? turn_angle_series : []
   driftObservationMeta.value = drift_observation_meta || null
+  optimizeTrace.value = trace || null
   swallowDebug.value = swallow_debug || null
   swallowUnexpectedCount.value = Array.isArray(swallowDebug.value?.unexpectedMissingPoints)
     ? swallowDebug.value.unexpectedMissingPoints.length

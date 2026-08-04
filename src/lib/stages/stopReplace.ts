@@ -136,40 +136,23 @@ export function stageStopReplace(input) {
     gpsEndTrim: Math.max(0, Number(config.driftObserveGpsEndTrim) || 0)
   };
 
-  if (config.openDebug) {
-    console.log("停留段替换诊断", {
-      gpsPointsCount: gpsPoints.length,
-      finalPointsCount: finalPoints.length,
-      stopIntervalCount: normalizedDriftIntervals.length,
-      expectedReplacedRawIndexCount: stopReplaceRawIndexSet.size,
-      missingRawIndexCount: missingRawIndex.length,
-      unexpectedMissingRawIndexCount: unexpectedMissing.length,
-      unexpectedMissingRawIndexHead: unexpectedMissing.slice(0, 30)
-    });
-    console.table(stopReplaceDiag);
-
-    const rawIndexByGpsIndex = gpsPoints.map(p => (p && Number.isFinite(p.rawIndex) ? p.rawIndex : null));
-    const tailRows = stopReplaceDiag.map(row => {
-      const after = [];
-      for (let k = 1; k <= 12; k++) {
-        const gi = row.gpsEndIndex + k;
-        if (gi >= 0 && gi < rawIndexByGpsIndex.length) {
-          const ri = rawIndexByGpsIndex[gi];
-          if (ri != null && unexpectedMissingSet.has(ri)) after.push(ri);
-        }
+  const rawIndexByGpsIndex = gpsPoints.map(p => (p && Number.isFinite(p.rawIndex) ? p.rawIndex : null));
+  const tailExtraSwallow = stopReplaceDiag.map(row => {
+    const after = [];
+    for (let k = 1; k <= 12; k++) {
+      const gi = row.gpsEndIndex + k;
+      if (gi >= 0 && gi < rawIndexByGpsIndex.length) {
+        const ri = rawIndexByGpsIndex[gi];
+        if (ri != null && unexpectedMissingSet.has(ri)) after.push(ri);
       }
-      return {
-        intervalId: row.intervalId,
-        gpsEndIndex: row.gpsEndIndex,
-        unexpectedMissingAfterEndCount: after.length,
-        unexpectedMissingAfterEnd: after.slice(0, 12)
-      };
-    }).filter(r => r.unexpectedMissingAfterEndCount > 0);
-    if (tailRows.length) {
-      console.log("区间尾部额外吞点（end 后 12 点窗口）");
-      console.table(tailRows);
     }
-  }
+    return {
+      intervalId: row.intervalId,
+      gpsEndIndex: row.gpsEndIndex,
+      unexpectedMissingAfterEndCount: after.length,
+      unexpectedMissingAfterEnd: after.slice(0, 12)
+    };
+  }).filter(r => r.unexpectedMissingAfterEndCount > 0);
 
   return {
     points: finalPoints,
@@ -180,9 +163,15 @@ export function stageStopReplace(input) {
     },
     diagnostics: [
       diag("stopReplace", `finalPoints=${finalPoints.length} stops=${normalizedDriftIntervals.length}`, {
+        gpsPointsCount: gpsPoints.length,
         finalPoints: finalPoints.length,
         stopIntervalCount: normalizedDriftIntervals.length,
-        unexpectedMissingCount: unexpectedMissing.length
+        expectedReplacedRawIndexCount: stopReplaceRawIndexSet.size,
+        missingRawIndexCount: missingRawIndex.length,
+        unexpectedMissingCount: unexpectedMissing.length,
+        unexpectedMissingRawIndexHead: unexpectedMissing.slice(0, 30),
+        intervalDiag: stopReplaceDiag,
+        ...(tailExtraSwallow.length ? { tailExtraSwallow } : {})
       })
     ]
   };

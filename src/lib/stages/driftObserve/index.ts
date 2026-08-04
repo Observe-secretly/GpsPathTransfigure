@@ -37,6 +37,91 @@ export { resolveDriftObservationConfig } from "./config.js";
 export { mapIntervalToGps } from "./mapIntervalToGps.js";
 
 /**
+ * 汇总区间命运表（调试图「谁杀/谁留」）。
+ *
+ * <p>扁平列表，按 startIndex 排序；不追求完整血缘树。
+ */
+function buildIntervalFates({
+  motionRejectRows,
+  densityScoredMergedIntervals,
+  spatialGuardRows,
+  mergedDriftIntervals,
+  turnAngleSeries,
+  gpsPoints,
+  densityScoreThreshold
+}) {
+  const fates = [];
+
+  for (const row of motionRejectRows || []) {
+    if (!row?.rejected) continue;
+    fates.push({
+      fate: "rejected_by_motion",
+      source: row.source || "",
+      startIndex: row.startIndex,
+      endIndex: row.endIndex,
+      startTime: row.startTime || null,
+      endTime: row.endTime || null,
+      durationMinutes: row.durationMinutes ?? null,
+      detail: `medianRawSpeed=${row.medianRawSpeed ?? "--"} reason=${row.reason || ""}`
+    });
+  }
+
+  for (const item of densityScoredMergedIntervals || []) {
+    if (item?.keepAsStop) continue;
+    const interval = item.interval || {};
+    const snap = buildIntervalSnapshot(interval, turnAngleSeries, gpsPoints);
+    const metrics = item.densityMetrics || {};
+    fates.push({
+      fate: "rejected_by_density",
+      source: deriveIntervalSourceLabel(interval.sources),
+      startIndex: interval.startIndex,
+      endIndex: interval.endIndex,
+      startTime: interval.startTime || snap?.startTime || null,
+      endTime: interval.endTime || snap?.endTime || null,
+      durationMinutes: snap ? Number((snap.durationMs / 60000).toFixed(2)) : null,
+      detail: `densityScore=${metrics.densityScore ?? "--"} thr=${densityScoreThreshold ?? "--"}`
+    });
+  }
+
+  for (const row of spatialGuardRows || []) {
+    if (row?.kept) continue;
+    const snap = buildIntervalSnapshot(row, turnAngleSeries, gpsPoints);
+    fates.push({
+      fate: "rejected_by_spatial",
+      source: "",
+      startIndex: row.startIndex,
+      endIndex: row.endIndex,
+      startTime: snap?.startTime || null,
+      endTime: snap?.endTime || null,
+      durationMinutes: snap ? Number((snap.durationMs / 60000).toFixed(2)) : null,
+      detail: `radiusP90=${row.radiusP90 ?? "--"} displacement=${row.displacement ?? "--"} reason=${row.reason || ""}`
+    });
+  }
+
+  for (const interval of mergedDriftIntervals || []) {
+    const snap = buildIntervalSnapshot(interval, turnAngleSeries, gpsPoints);
+    fates.push({
+      fate: "kept_final",
+      source: deriveIntervalSourceLabel(interval.sources),
+      startIndex: interval.startIndex,
+      endIndex: interval.endIndex,
+      startTime: interval.startTime || snap?.startTime || null,
+      endTime: interval.endTime || snap?.endTime || null,
+      durationMinutes: snap ? Number((snap.durationMs / 60000).toFixed(2)) : null,
+      detail: `id=${interval.id ?? "--"}`
+    });
+  }
+
+  fates.sort((a, b) => {
+    const ai = Number.isFinite(a.startIndex) ? a.startIndex : 0;
+    const bi = Number.isFinite(b.startIndex) ? b.startIndex : 0;
+    if (ai !== bi) return ai - bi;
+    return String(a.fate).localeCompare(String(b.fate));
+  });
+  return fates;
+}
+
+/**
  * 解析漂移子步骤的「想开 / 实际开 / 是否强制」状态。
  *
  * <p>规则：steps 开关 ∧ 旧 *Enabled（若有）∧（低速/反证还可被 degrade 关掉，已体现在 driftConfig）。
@@ -110,8 +195,13 @@ function resolveDriftStepGates(stageFlags, driftConfig) {
  */
 export function observeStopPointDirectionDrift(gpsPoints, deltaTSeconds, runtimeOverrides) {
   if (!Array.isArray(gpsPoints) || gpsPoints.length < 3) {
-    console.log("角度漂移观测：点位不足3个，无法计算连续向量角度。");
-    return createEmptyDriftObservationResult();
+    return {
+      ...createEmptyDriftObservationResult(),
+      debugDetails: {
+        reason: "insufficient_points",
+        pointCount: Array.isArray(gpsPoints) ? gpsPoints.length : 0
+      }
+    };
   }
 
   const driftConfig = resolveDriftObservationConfig(deltaTSeconds, runtimeOverrides);
@@ -126,15 +216,6 @@ export function observeStopPointDirectionDrift(gpsPoints, deltaTSeconds, runtime
     densityScoreEnabled: effective.densityScore,
     spatialGuardEnabled: effective.spatialGuard
   };
-
-  if (getConfig().openDebug) {
-    const forcedSteps = stepGates.filter((s) => s.forced);
-    for (const s of forcedSteps) {
-      console.warn(
-        `[GpsPathTransfigure] drift 子步骤 "${s.id}" 是必跑的，stageFlags 关掉也会强制执行。`
-      );
-    }
-  }
 
   // —— 1. 转角序列与阈值（必跑）——
   const {
@@ -194,11 +275,6 @@ export function observeStopPointDirectionDrift(gpsPoints, deltaTSeconds, runtime
     turnAngleSeries,
     effectiveConfig
   );
-
-  if (effectiveConfig.motionRejectEnabled) {
-    console.log("运动反证区间对照");
-    console.table(motionRejectRows);
-  }
 
   // —— 6. 时长过滤 + 空间合并（可关 → 反证后候选直接当已合并）——
   let mergedDriftResult;
@@ -316,80 +392,83 @@ export function observeStopPointDirectionDrift(gpsPoints, deltaTSeconds, runtime
     };
   });
 
-  console.log("低速候选识别统计", {
-    ...driftObservationSummary,
-    directionIntervalCount: directionDriftIntervals.length,
-    lowSpeedIntervalCount: lowSpeedDriftIntervals.length,
-    combinedIntervalCount: driftIntervals.length
-  });
-  console.log("候选区间来源对照（空间合并后、时长过滤前）");
-  console.table(spatialRows);
+  const densityRows = densityScoredMergedIntervals.map((item) => ({
+    intervalId: item.intervalId,
+    startTime: item.interval.startTime || null,
+    endTime: item.interval.endTime || null,
+    pointCount: item.pointCount,
+    sampledPointCount: item.sampledPointCount,
+    epsMeters: effectiveConfig.densityEpsMeters,
+    minPts: effectiveConfig.densityMinPts,
+    sampleTriggerCount: effectiveConfig.densitySampleTriggerCount,
+    maxPoints: effectiveConfig.densityMaxPoints,
+    densityScoreThreshold: effectiveConfig.densityScoreThreshold,
+    keepAsStop: item.keepAsStop,
+    ...(item.densityMetrics || {})
+  }));
 
-  console.log("角度漂移观测-向量x轴夹角序列", vectorAngleFromXAxisSeries);
-  console.log("角度漂移观测-相邻向量夹角序列", turnAngleSeries);
-  console.log("角度漂移观测-阈值模式", {
-    thresholdMode,
-    useFallback,
-    fallbackReason
-  });
-  console.log("角度漂移观测-退化识别统计", {
-    p10,
-    p50,
-    p90,
-    spread,
-    band,
-    bandRatio,
-    highScoreRatio,
-    sufficientSamples,
-    distributionDegraded,
-    highnessGate
-  });
-  console.log("角度漂移观测-区间阈值", {
-    highThreshold,
-    lowThreshold,
-    quantileHighThreshold,
-    quantileLowThreshold
-  });
-  console.log("角度漂移观测-方向漂移原始识别区间", directionDriftIntervals);
-  console.log("角度漂移观测-低速候选识别区间", lowSpeedDriftIntervals);
-  console.log("角度漂移观测-合并候选区间（方向∪低速，索引轴）", driftIntervals);
-  console.log("角度漂移观测-规则区间后处理统计", {
-    rawCount: mergedDriftResult.rawCount,
-    mergedCount: mergedDriftResult.mergedCount,
-    durationFilteredCount: mergedDriftResult.durationFilteredCount,
-    densityFilteredCount: densityKeptIntervals.length,
-    releasedAsNormalCount: releasedMergedIntervalCount,
-    spatialGuardKeptCount: mergedDriftIntervals.length,
-    spatialReleasedIntervalCount
-  });
-  console.log("角度漂移观测-规则合并过滤区间", mergedDriftIntervals);
-  if (spatialGuardRows.length) {
-    console.log("角度漂移观测-空间闸门", {
+  const debugDetails = {
+    candidateSummary: {
+      ...driftObservationSummary,
+      directionIntervalCount: directionDriftIntervals.length,
+      lowSpeedIntervalCount: lowSpeedDriftIntervals.length,
+      combinedIntervalCount: driftIntervals.length
+    },
+    threshold: {
+      thresholdMode,
+      useFallback,
+      fallbackReason,
+      highThreshold,
+      lowThreshold,
+      quantileHighThreshold,
+      quantileLowThreshold,
+      p10,
+      p50,
+      p90,
+      spread,
+      band,
+      bandRatio,
+      highScoreRatio,
+      sufficientSamples,
+      distributionDegraded,
+      highnessGate
+    },
+    intervalCounts: {
+      directionIntervalCount: directionDriftIntervals.length,
+      lowSpeedIntervalCount: lowSpeedDriftIntervals.length,
+      combinedIntervalCount: driftIntervals.length,
+      rawCount: mergedDriftResult.rawCount,
+      mergedCount: mergedDriftResult.mergedCount,
+      durationFilteredCount: mergedDriftResult.durationFilteredCount,
+      densityFilteredCount: densityKeptIntervals.length,
+      releasedAsNormalCount: releasedMergedIntervalCount,
+      spatialGuardKeptCount: mergedDriftIntervals.length,
+      spatialReleasedIntervalCount
+    },
+    spatialRows,
+    motionRejectRows: effectiveConfig.motionRejectEnabled ? motionRejectRows : [],
+    spatialGuard: {
       enabled: effectiveConfig.spatialGuardEnabled,
       maxStopRadiusMeters: effectiveConfig.maxStopRadiusMeters,
       maxStopDisplacementMeters: effectiveConfig.maxStopDisplacementMeters,
-      releasedCount: spatialReleasedIntervalCount
-    });
-  }
+      inputCount: densityKeptIntervals.length,
+      keptCount: mergedDriftIntervals.length,
+      releasedCount: spatialReleasedIntervalCount,
+      rows: spatialGuardRows
+    },
+    densityRows
+  };
 
-  if (getConfig().openDebug) {
-    densityScoredMergedIntervals.forEach((item) => {
-      console.log("停留区间DBSCAN密度观测", {
-        intervalId: item.intervalId,
-        startTime: item.interval.startTime || null,
-        endTime: item.interval.endTime || null,
-        pointCount: item.pointCount,
-        sampledPointCount: item.sampledPointCount,
-        epsMeters: effectiveConfig.densityEpsMeters,
-        minPts: effectiveConfig.densityMinPts,
-        sampleTriggerCount: effectiveConfig.densitySampleTriggerCount,
-        maxPoints: effectiveConfig.densityMaxPoints,
-        densityScoreThreshold: effectiveConfig.densityScoreThreshold,
-        keepAsStop: item.keepAsStop,
-        ...(item.densityMetrics || {})
-      });
-    });
-  }
+  const motionRejectRowsForFate = effectiveConfig.motionRejectEnabled ? motionRejectRows : [];
+  const intervalFates = buildIntervalFates({
+    motionRejectRows: motionRejectRowsForFate,
+    densityScoredMergedIntervals,
+    spatialGuardRows,
+    mergedDriftIntervals,
+    turnAngleSeries,
+    gpsPoints,
+    densityScoreThreshold: effectiveConfig.densityScoreThreshold
+  });
 
   return {
     vectorAngleFromXAxisSeries,
@@ -397,6 +476,7 @@ export function observeStopPointDirectionDrift(gpsPoints, deltaTSeconds, runtime
     driftIntervals,
     mergedDriftIntervals,
     stepGates,
+    debugDetails,
     thresholdMeta: {
       thresholdMode,
       useFallback,
@@ -421,7 +501,8 @@ export function observeStopPointDirectionDrift(gpsPoints, deltaTSeconds, runtime
       spatialGuardEnabled: effectiveConfig.spatialGuardEnabled,
       spatialReleasedIntervalCount,
       driftObservationSummary,
-      stepGates
+      stepGates,
+      intervalFates
     }
   };
 }
@@ -438,7 +519,7 @@ export function stageDriftObserve(input) {
   const runtimeOverrides = ctx.driftRuntimeOverrides || {};
   const result = observeStopPointDirectionDrift(points, deltaTSeconds, runtimeOverrides);
   const driftCfgPreview = resolveDriftObservationConfig(deltaTSeconds, runtimeOverrides);
-  console.log("[Δt动态参数]", {
+  const adaptiveParams = {
     useAdaptive: config.driftObserveUseDeltaTAdaptiveParams !== false,
     deltaTSeconds,
     temporalAdaptationMeta: driftCfgPreview.temporalAdaptationMeta,
@@ -448,9 +529,14 @@ export function stageDriftObserve(input) {
       endStreak: driftCfgPreview.endStreak,
       minFallbackSampleSize: driftCfgPreview.minFallbackSampleSize
     }
-  });
+  };
 
   const intervalCount = (result.mergedDriftIntervals || []).length;
+  const insufficient = result.debugDetails?.reason === "insufficient_points";
+  const summary = insufficient
+    ? `insufficient_points count=${result.debugDetails.pointCount}`
+    : `mergedIntervals=${intervalCount}`;
+
   return {
     points,
     artifacts: {
@@ -460,10 +546,12 @@ export function stageDriftObserve(input) {
       driftCfgPreview
     },
     diagnostics: [
-      diag("driftObserve", `mergedIntervals=${intervalCount}`, {
+      diag("driftObserve", summary, {
         mergedIntervalCount: intervalCount,
+        adaptiveParams,
         // 子步骤执行摘要挂在 details.steps，主 trace 仍只有 6 步
-        steps: result.stepGates || result.thresholdMeta?.stepGates || []
+        steps: result.stepGates || result.thresholdMeta?.stepGates || [],
+        ...(result.debugDetails || {})
       })
     ]
   };

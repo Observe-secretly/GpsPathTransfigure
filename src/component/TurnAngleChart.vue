@@ -77,6 +77,12 @@ const props = defineProps({
     type: Number,
     required: false,
     default: 100
+  },
+  /** 水平参考线，如高低阈值 [{ value, label?, color? }] */
+  referenceLines: {
+    type: Array,
+    required: false,
+    default: () => []
   }
 })
 
@@ -161,10 +167,14 @@ const draw = () => {
 
   const series = parseSeries()
   const ys = series.map(p => p.y).filter(v => v !== null)
-  const hasData = ys.length > 0
+  const refValues = (props.referenceLines || [])
+    .map((line) => (line && Number.isFinite(line.value) ? line.value : null))
+    .filter((v) => v !== null)
+  const scaleYs = ys.concat(refValues)
+  const hasData = scaleYs.length > 0
 
-  const autoMinY = hasData ? Math.min(...ys) : -1
-  const autoMaxY = hasData ? Math.max(...ys) : 1
+  const autoMinY = hasData ? Math.min(...scaleYs) : -1
+  const autoMaxY = hasData ? Math.max(...scaleYs) : 1
   const autoRange = autoMaxY - autoMinY
   const autoPadding = autoRange === 0
     ? Math.max(Math.abs(autoMaxY) * props.yPaddingRatio, 1)
@@ -213,12 +223,35 @@ const draw = () => {
   ctx.value.stroke()
   ctx.value.setLineDash([])
 
+  // reference lines (thresholds etc.)
+  const refLines = Array.isArray(props.referenceLines) ? props.referenceLines : []
+  for (const line of refLines) {
+    if (!line || !Number.isFinite(line.value)) continue
+    if (line.value < safeMinY || line.value > safeMaxY) continue
+    const ry = mapY(line.value)
+    ctx.value.strokeStyle = line.color || 'rgba(37, 99, 235, 0.75)'
+    ctx.value.lineWidth = 1
+    ctx.value.setLineDash([6, 4])
+    ctx.value.beginPath()
+    ctx.value.moveTo(padding.left, ry)
+    ctx.value.lineTo(padding.left + innerW, ry)
+    ctx.value.stroke()
+    ctx.value.setLineDash([])
+    if (line.label) {
+      ctx.value.fillStyle = line.color || 'rgba(37, 99, 235, 0.9)'
+      ctx.value.font = '10px system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial'
+      ctx.value.textAlign = 'right'
+      ctx.value.fillText(String(line.label), padding.left + innerW - 2, ry - 3)
+      ctx.value.textAlign = 'start'
+    }
+  }
+
   // y labels (min/0/max)
   ctx.value.fillStyle = 'rgba(0,0,0,0.65)'
   ctx.value.font = '12px system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial'
   const drawLabel = (val) => {
     const y = mapY(val)
-    ctx.value.fillText(String(Math.round(val)), 6, y + 4)
+    ctx.value.fillText(String(Math.round(val * 100) / 100), 6, y + 4)
   }
   drawLabel(safeMaxY)
   drawLabel(0)
@@ -355,7 +388,7 @@ onUnmounted(() => {
 })
 
 watch(
-  () => props.data,
+  () => [props.data, props.valueKey, props.colorKey, props.referenceLines],
   () => {
     resizeAndRender()
   },

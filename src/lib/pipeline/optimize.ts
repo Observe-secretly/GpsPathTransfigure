@@ -144,11 +144,6 @@ export async function optimize(originalGpsPoints) {
         // 必跑阶段：关掉也强制执行，避免后面缺 Δt / 缺结果对象
         gate.forced = true;
         gate.skipReason = `stageFlags.${stageId}=false but required`;
-        if (config.openDebug) {
-          console.warn(
-            `[GpsPathTransfigure] stage "${stageId}" is required and will still run (stageFlags 关掉无效)。`
-          );
-        }
       }
       const input = {
         points,
