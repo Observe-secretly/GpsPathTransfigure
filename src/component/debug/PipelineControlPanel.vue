@@ -91,7 +91,7 @@ import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue';
 import {
   DEFAULT_STAGE_FLAGS,
   getConfig
-} from '/src/lib/index.ts';
+} from 'gpspathtransfigure';
 import StageTree from './StageTree.vue';
 import StageOverviewTab from './StageOverviewTab.vue';
 import StageLogsTab from './StageLogsTab.vue';

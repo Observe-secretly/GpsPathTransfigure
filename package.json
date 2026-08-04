@@ -1,6 +1,6 @@
 {
   "name": "gpspathtransfigure",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Designed specifically for rendering trajectories of GPS points reported by devices. Optimize GPS coordinate trajectory. Calculate stop points, stay time, exercise time, mileage and other information.",
   "type": "module",
   "main": "./dist/index.js",
@@ -11,7 +11,19 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
-    }
+    },
+    "./src/component/ProgressChart.vue": "./src/component/ProgressChart.vue",
+    "./src/component/TurnAngleChart.vue": "./src/component/TurnAngleChart.vue",
+    "./src/component/StopPointDebugPanel.vue": "./src/component/StopPointDebugPanel.vue",
+    "./src/component/TrajectoryPanel.vue": "./src/component/TrajectoryPanel.vue",
+    "./src/component/debug/PipelineControlPanel.vue": "./src/component/debug/PipelineControlPanel.vue",
+    "./src/component/debug/StageTree.vue": "./src/component/debug/StageTree.vue",
+    "./src/component/debug/StageOverviewTab.vue": "./src/component/debug/StageOverviewTab.vue",
+    "./src/component/debug/StageLogsTab.vue": "./src/component/debug/StageLogsTab.vue",
+    "./src/component/debug/debugViewModel.js": "./src/component/debug/debugViewModel.js"
+  },
+  "peerDependencies": {
+    "vue": "^3.4.0"
   },
   "scripts": {
     "dev": "vite",
@@ -47,6 +59,7 @@
   },
   "files": [
     "dist",
+    "src/component",
     "README.md",
     "doc/debuggingMode.png",
     "doc/gps_moving_low_noise_1.gif",

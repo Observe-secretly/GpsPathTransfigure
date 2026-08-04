@@ -82,9 +82,13 @@ npm install gpspathtransfigure
 import GpsPathTransfigure from "gpspathtransfigure"
 ```
 
-发布产物为 `dist/` 下的 ESM + `.d.ts`（TypeScript 源码与 Vue demo 组件不进 npm）。本地 demo 开发可直接 `import` `src/lib/index.ts`；若使用仓库根目录 `index.js`，需先执行 `npm run build:lib`。
+发布产物：
+- **计算库**：`dist/` 下的 ESM + `.d.ts`（TypeScript 源码不进 npm）
+- **Vue 组件**：`src/component/` 下的 `.vue` 源码（进度条、数据观测、管线调试等，需项目已接入 Vue 3 + SFC 编译）
 
-> **3.0 相对 2.x**：包入口改为 `dist/index.js`，并附带类型声明。`ProgressChart` 等 Vue 组件不再随 npm 包发布，仅保留在仓库 demo（`src/Amap.vue` / `src/Gmap.vue`）中。主 API `conf` / `optimize` / `setLanguage` 用法不变。
+本地 demo 开发可直接 `import` `src/lib/index.ts`；若使用仓库根目录 `index.js`，需先执行 `npm run build:lib`。
+
+> **3.0 相对 2.x**：包入口改为 `dist/index.js`，并附带类型声明；Vue 组件仍以源码形式随包发布（与 2.x 一致）。主 API `conf` / `optimize` / `setLanguage` 用法不变。
 
 ### 快速开始（最小闭环）
 
@@ -370,14 +374,38 @@ onMounted(async ()=>{
 
 请注意，在使用此插件时需要异步引用。代码中直接使用finalPoints渲染轨迹即可。若想要渲染停留点标注效果，则渲染所有的stopPoints。渲染带颜色的轨迹请使用trajectoryPoints渲染。高德地图和Google地图的渲染案例请查阅Amap.vue/Gmap.vue源码
 
-## 进度条与地图 Demo
+## Vue 组件（进度条 / 调试工具）
 
-`ProgressChart` 等 Vue 组件**不随 npm 包发布**（3.0 起仅发布 `dist/` 计算库）。若需要轨迹回放进度条或完整地图集成示例，请克隆本仓库，参考：
+组件以 **Vue 3 单文件组件源码** 随 npm 包发布。使用前请确保项目已安装 `vue@^3.4` 且构建链支持 `.vue`（Vite / webpack + vue-loader 等）。
 
-- `src/component/ProgressChart.vue`：进度条组件
-- `src/Amap.vue` / `src/Gmap.vue`：高德 / Google 地图完整用法（含进度条绑定）
+### 进度条
 
-本地运行 demo：`npm install && npm run dev`。
+```javascript
+import ProgressChart from 'gpspathtransfigure/src/component/ProgressChart.vue';
+
+// playPoints 来自 optimize 的 finalPoints 或 samplePoints
+// setPosition：当前播放下标；onMove：拖动回调
+```
+
+### 数据观测（漂移 / 速度 / 阈值序列）
+
+需 `openDebug: true` 或能拿到 `turnAngleSeries`、`driftObservationMeta`：
+
+```javascript
+import StopPointDebugPanel from 'gpspathtransfigure/src/component/StopPointDebugPanel.vue';
+```
+
+### 管线调试（stageFlags / trace）
+
+需 `openDebug: true`，返回值含 `trace`：
+
+```javascript
+import PipelineControlPanel from 'gpspathtransfigure/src/component/debug/PipelineControlPanel.vue';
+```
+
+### 完整地图集成示例
+
+高德 / Google 地图渲染与进度条绑定见仓库 demo：`src/Amap.vue`、`src/Gmap.vue`。本地运行：`npm install && npm run dev`。
 
 ## 返回值说明
 

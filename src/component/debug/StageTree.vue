@@ -82,7 +82,7 @@ import { ref, computed } from 'vue';
 import {
   getStageRegistry,
   getDriftObserveStepRegistry
-} from '/src/lib/index.ts';
+} from 'gpspathtransfigure';
 import {
   pipelineSelectionKey,
   driftSelectionKey,
