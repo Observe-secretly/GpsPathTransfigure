@@ -46,7 +46,7 @@
     import TrajectoryPanel from './component/TrajectoryPanel.vue';
     import StopPointDebugPanel from './component/StopPointDebugPanel.vue';
     import ProgressChart from './component/ProgressChart.vue';
-    import GpsPathTransfigure from "/index.js"
+    import GpsPathTransfigure from "/src/lib/index.ts"
     import chroma from "chroma-js";
     // 状态变量：true表示播放，false表示暂停
     let isPlaying = ref(false);

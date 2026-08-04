@@ -1,13 +1,25 @@
 {
   "name": "gpspathtransfigure",
-  "version": "2.0.3",
+  "version": "3.0.0",
   "description": "Designed specifically for rendering trajectories of GPS points reported by devices. Optimize GPS coordinate trajectory. Calculate stop points, stay time, exercise time, mileage and other information.",
-  "main": "index.js",
   "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "build:lib": "tsup && node scripts/write-dts.mjs",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build:lib && npm test"
   },
   "repository": {
     "type": "git",
@@ -20,20 +32,22 @@
   },
   "homepage": "https://github.com/Observe-secretly/GpsPathTransfigure#readme",
   "dependencies": {
-    "chroma-js": "^3.1.1",
     "moment": "^2.30.1"
   },
   "devDependencies": {
     "@amap/amap-jsapi-loader": "^1.0.1",
+    "@types/moment": "^2.11.29",
     "@vitejs/plugin-vue": "^5.0.5",
+    "chroma-js": "^3.2.0",
+    "tsup": "^8.5.1",
+    "typescript": "~5.8.3",
     "vite": "^5.3.1",
+    "vitest": "^3.2.7",
     "vue": "^3.4.29"
   },
   "files": [
+    "dist",
     "README.md",
-    "index.js",
-    "lang/i18n.js",
-    "package.json",
     "doc/debuggingMode.png",
     "doc/gps_moving_low_noise_1.gif",
     "doc/gps_moving_low_noise_2.gif",
@@ -41,9 +55,6 @@
     "doc/gps_stationary_high_jitter_1.gif",
     "doc/gps_stationary_high_jitter_2.gif",
     "doc/gps_stationary_high_jitter_3.gif",
-    "doc/trajectorySegmentation.png",
-    "src/component/ProgressChart.vue",
-    "src/component/StopPointDebugPanel.vue",
-    "src/component/TurnAngleChart.vue"
+    "doc/trajectorySegmentation.png"
   ]
 }

@@ -82,6 +82,8 @@ npm install gpspathtransfigure
 import GpsPathTransfigure from "gpspathtransfigure"
 ```
 
+发布产物为 `dist/` 下的 ESM + `.d.ts`（TypeScript 源码不进 npm）。本地 demo 开发可直接 `import` `src/lib/index.ts`；若使用仓库根目录 `index.js`，需先执行 `npm run build:lib`。
+
 ### 快速开始（最小闭环）
 
 ```javascript
@@ -229,7 +231,6 @@ flowchart TD
 
 | 参数                  | 类型        | 默认值                   | 说明               |
 | ------------------- | --------- | --------------------- | ---------------- |
-| `distanceThreshold` | `Number`  | `35`                  | 距离阈值（米）          |
 | `format`            | `Boolean` | `true`                | 是否格式化里程/时间文案     |
 | `locale`            | `String`  | `zh`                  | 国际化语言            |
 | `timeformat`        | `String`  | `YYYY-MM-DD HH:mm:ss` | 时间解析格式           |
@@ -249,9 +250,6 @@ flowchart TD
 | `IQRThreshold`              | `Number`  | `2.5`  | 里程异常 IQR 阈值          |
 | `speedIQRThreshold`         | `Number`  | `0.75` | 速度异常 IQR 阈值          |
 | `limitSpeed`                | `Number`  | `150`  | 速度上限（km/h）           |
-| `proximityStopThreshold`    | `Number`  | `45`   | 近距离停留阈值（米）           |
-| `proximityStopTimeInterval` | `Number`  | `60`   | 近距离停留时间阈值（分钟）        |
-| `proximityStopMerge`        | `Boolean` | `true` | 近距离停留点合并（兼容保留）       |
 
 
 ### 3) 轨迹补偿（可选）
@@ -315,9 +313,11 @@ flowchart TD
 | `driftObserveMotionRejectQualityRatioThreshold`              | `0.7`           | 第二层：区间内“好质量点”占比阈值，达到才允许触发反证                                                        |
 
 
-### 兼容保留参数（旧逻辑，不建议新项目依赖）
+### 兼容说明（已移除参数）
 
-`minComparisonPoints`、`distanceThresholdPercentage`、`stationaryEndPoints`、`limitStopPointTime`、`autoOptimize`、`autoOptimizeMaxCount`。
+以下旧版静止识别 / 近距离合并参数已从默认配置中移除；若通过 `conf()` 传入将被忽略（`openDebug: true` 时会 warn 一次）：
+
+`minComparisonPoints`、`distanceThreshold`、`distanceThresholdPercentage`、`stationaryEndPoints`、`limitStopPointTime`、`autoOptimize`、`autoOptimizeMaxCount`、`proximityStopThreshold`、`proximityStopTimeInterval`、`proximityStopMerge`。
 
 ---
 
@@ -408,11 +408,17 @@ import ProgressChart from 'gpspathtransfigure/src/component/ProgressChart.vue';
 | `moveAvgSpeed`            | 仅运动段平均速度            | 运动效率分析    |
 | `totalMileage`            | 总里程（含补点/虚线连接影响）     | 总览统计      |
 | `trajectoryMileage`       | 真实轨迹里程（不含虚线连接）      | 真实里程统计    |
+| `trace`                   | 仅 `openDebug: true` 时返回；各 Stage 摘要与上下文 | 定位问题轨迹卡在哪一步 |
 
 
 ## 调试与可视化说明
 
-开启 `openDebug: true` 时，控制台会输出停留建模相关日志；若已接入 Δt 估计，还会看到：
+开启 `openDebug: true` 时，控制台会输出停留建模相关日志；返回值会额外带上 `trace`：
+
+- `trace.stages`：按管线顺序记录每步的 `stage` / `summary` / `pointsIn` / `pointsOut`（及可选 `details`）。
+- `trace.context`：`deltaTSeconds`、`payloadDegrade`、`mergedIntervalCount`、`finalPoints`、`stopPoints` 等摘要。
+
+若已接入 Δt 估计，控制台还会看到：
 
 - `[Δt估计]`：主上报间隔、样本量、inlier/outlier 等。
 - `[Δt动态参数]`：`driftObserveUseDeltaTAdaptiveParams` 开关状态，以及静态/动态四点数参数对照（`temporalAdaptationMeta`）。
