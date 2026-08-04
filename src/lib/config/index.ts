@@ -4,6 +4,10 @@
  *
  * <p>维护默认可变配置、废弃键黑名单，以及 {@link getConfig}/{@link conf}/{@link setLanguage}。
  */
+import {
+  DEFAULT_STAGE_FLAGS,
+  mergeStageFlags
+} from "../pipeline/stageRegistry.js";
 
 /** 已移除的旧版静止识别等配置键；{@code conf} 传入时忽略 */
 const REMOVED_CONFIG_KEYS = new Set([
@@ -54,6 +58,13 @@ let config ={
     useUniApp:false,//此处如果为true，则代表使用uniapp环境，一些网络请求会以uniapp的方式进行调用
     openDebug:false,//开启调试后打印调试信息
 
+    // 内部调试用：管线阶段 + drift 子步骤开关（默认全开）。demo 调试窗会动态改这里。
+    // required 阶段关掉也会强制跑；skippable 关掉才真正旁路。正式业务别当生产调参。
+    stageFlags: {
+      ...DEFAULT_STAGE_FLAGS,
+      driftObserveSteps: { ...DEFAULT_STAGE_FLAGS.driftObserveSteps }
+    },
+
     // ------------------------ 漂移观测（observeStopPointDirectionDrift）参数区 ------------------------
     // 这块是“角度漂移观测”的统一配置。你以后调参，优先改这里，不用进函数里找常量。
     driftObserveUseDeltaTAdaptiveParams:false,//是否按估计 Δt 动态换算 windowSize/startStreak/endStreak/minFallbackSampleSize（关闭则始终用下方静态点数）
@@ -75,6 +86,9 @@ let config ={
 
     driftObserveMergeDistanceThresholdMeters:70,//区间合并：中心点距离阈值（米）
     driftObserveMergeGapMaxMinutes:30,//区间合并：区间间隔阈值（分钟）
+    driftObserveMergeBridgeGuardEnabled:true,//合并时是否检测中间 gap 桥接（超限禁止合并，避免吞运动段）
+    driftObserveMergeMaxGapPathMeters:200,//两区间 gap 累计折线路径上限（米）
+    driftObserveMergeMaxGapExcursionMeters:100,//gap 内点相对左侧停留中心的最大偏离上限（米）
     driftObserveMinStopDurationMinutes:15,//区间保留：最短时长阈值（分钟）
 
     // turnAngle 索引区间映射回 gpsPoints 时的边界微调（用于修复“区间尾部吞正常点”）
@@ -87,6 +101,11 @@ let config ={
     driftObserveDensitySampleTriggerCount:200,//DBSCAN性能保护：点数超过该值时触发采样
     driftObserveDensityMaxPoints:300,//DBSCAN性能保护：参与聚类的点数上限（超过就采样到最多100个点）
     driftObserveDensityScoreThreshold:0.6,//二次判定阈值：densityScore低于此值就释放为普通点
+
+    // ------------------------ 空间闸门（密度之后，防止大跨度伪停留被质心塌缩） ------------------------
+    driftObserveSpatialGuardEnabled:true,//是否启用空间尺度闸门（超限整段释放，不拆分）
+    driftObserveMaxStopRadiusMeters:100,//区间内点到地理质心距离的 P90 上限（米）
+    driftObserveMaxStopDisplacementMeters:200,//区间 GPS 映射段首尾点直线距离上限（米）
 
     // ------------------------ 低速候选（第一层，与方向漂移并列） ------------------------
     driftObserveLowSpeedCandidateEnabled:true,//是否把「窗口内低速占比」作为候选区间来源（默认开；关闭则与旧版行为一致，仅方向漂移）
@@ -144,7 +163,13 @@ export async function conf(newConfig) {
     }
     cleaned[key] = value;
   }
-  config = { ...config, ...cleaned };
+  // stageFlags 要深合并子步骤表，否则 conf({ stageFlags: { noise: false } }) 会把其它开关冲掉
+  const nextStageFlags =
+    cleaned.stageFlags !== undefined
+      ? mergeStageFlags(config.stageFlags, cleaned.stageFlags)
+      : config.stageFlags;
+  const { stageFlags: _ignored, ...restCleaned } = cleaned;
+  config = { ...config, ...restCleaned, stageFlags: nextStageFlags };
   if (config.openDebug && hitRemoved.length) {
     for (const key of hitRemoved) {
       if (warnedRemovedConfigKeys.has(key)) continue;

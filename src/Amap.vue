@@ -4,7 +4,12 @@
     <TrajectoryPanel :mode="trajectoryViewMode" :collapsed="isSidePanelCollapsed" :segments="segmentInfoData"
       @changeMode="setTrajectoryViewMode" @toggleCollapsed="toggleSidePanel" />
 
-    <StopPointDebugPanel :turnAngleSeries="turnAngleSeries" :driftObservationMeta="driftObservationMeta" />
+    <StopPointDebugPanel
+      :turnAngleSeries="turnAngleSeries"
+      :driftObservationMeta="driftObservationMeta"
+      :rerunning="stageFlagsRerunning"
+      @stageFlagsChange="handleStageFlagsChange"
+    />
 
     <div class="map-legend">
       <div class="legend-item" style="display:flex;align-items:center;gap:8px;">
@@ -77,12 +82,15 @@ const isSidePanelCollapsed = ref(true)
 let mapInstance = null
 let trajectoryLayerInstance = null
 let rawPathPoints = []
+/** 优化后着色轨迹片段（重跑 stageFlags 时会更新，供 canvas 层读取） */
+let optimizedTrajectoryPoints = []
 
 //停留点标注是否可见
 let stopMarker = []
 
 const turnAngleSeries = ref([])
 const driftObservationMeta = ref(null)
+const stageFlagsRerunning = ref(false)
 const swallowDebug = ref(null)
 const showSwallowDebug = ref(false)
 let swallowDebugMarkers = []
@@ -200,6 +208,91 @@ function toggleSidePanel(collapsed) {
   isSidePanelCollapsed.value = collapsed
 }
 
+/**
+ * 把 optimize 结果写回页面状态（首次加载与调试重跑共用）。
+ */
+function applyOptimizeResult(staticPoints) {
+  const {
+    finalPoints,
+    trajectoryPoints,
+    stopPoints,
+    swallowDebug: swallow_debug,
+    segmentInfo,
+    moveAvgSpeed: move_avg_speed,
+    avgSpeed: speed_avg,
+    totalMileage: mileage_total,
+    turnAngleSeries: turn_angle_series,
+    driftObservationMeta: drift_observation_meta
+  } = staticPoints;
+
+  segmentInfoData.value = segmentInfo
+  playPoints = finalPoints
+  optimizedTrajectoryPoints = trajectoryPoints || []
+  avgSpeed.value = speed_avg
+  moveAvgSpeed.value = move_avg_speed
+  totalMileage.value = parseFloat(mileage_total / 1000).toFixed(2)
+  turnAngleSeries.value = Array.isArray(turn_angle_series) ? turn_angle_series : []
+  driftObservationMeta.value = drift_observation_meta || null
+  swallowDebug.value = swallow_debug || null
+  swallowUnexpectedCount.value = Array.isArray(swallowDebug.value?.unexpectedMissingPoints)
+    ? swallowDebug.value.unexpectedMissingPoints.length
+    : 0
+  stopTailReplacedCount.value = Array.isArray(swallowDebug.value?.stopTailReplacedPoints)
+    ? swallowDebug.value.stopTailReplacedPoints.length
+    : 0
+  gpsEndTrim.value = Number.isFinite(swallowDebug.value?.gpsEndTrim) ? swallowDebug.value.gpsEndTrim : 0
+
+  return { stopPoints }
+}
+
+/**
+ * 调试窗改了 stageFlags：conf 后对当前轨迹重跑，刷新图表与停留标注。
+ */
+async function handleStageFlagsChange(stageFlags) {
+  if (!rawPathPoints || !rawPathPoints.length) return
+  stageFlagsRerunning.value = true
+  try {
+    await GpsPathTransfigure.conf({ stageFlags, openDebug: true })
+    const staticPoints = await GpsPathTransfigure.optimize(rawPathPoints)
+    const { stopPoints } = applyOptimizeResult(staticPoints)
+
+    // 刷新停留点 marker
+    hideStopMarker()
+    stopMarker.forEach((m) => m && m.setMap && m.setMap(null))
+    stopMarker = []
+    if (mapInstance && Array.isArray(stopPoints)) {
+      for (let i = 0; i < stopPoints.length; i += 1) {
+        const stopPoint = stopPoints[i]
+        const marker = new AMap.Marker({
+          icon: new AMap.Icon({
+            image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAABbElEQVR4AaRTMU4DMRAcW5wSCaTQpSTPyFPSUtBRhJeQgo4iLU+5Z0BJBxJIiUAxM3t3iaN4cwGszHk9uzNeO3cRzkhLDNMjxoYHXCVB63tcJsKR4cAwLRsjfGKMNYaGTq11hREI26BgHLtazUkFnZGIPlQYmSari11siYq7d8SpMzWmbeujZiOqP5hJLFCbeFUKox66E5v/8/huGopJ9+YZJUyxwRPx3GLulerPS+yy6dCrSjQDpll6bsbaKCO3IbuMuMBgS+TBBn43yc9FtYry8A33u96p+Z4eP/Ku9OQo8sArp7p2eNELPQ4wwMrvMKAsAkdEOfeBdcQZ3lEaATW/9AlTubhGwIyc+4vhGqsjxwZNF8SkxYyGtecW7vDWHNnr0lOW+C/YSc0wqMuWKNX2ctQGdqc6M1RgBBOKfwVqTNuKtoZaW4IFinvBVwTneDVNVrxnKF4F4RYvkLEgoRKCYkFGNzTTVYnP8AMAAP//yejrrQAAAAZJREFUAwB+QHGCeIqbugAAAABJRU5ErkJggg==",
+            size: new AMap.Size(20, 20),
+            imageSize: new AMap.Size(20, 20)
+          }),
+          position: [stopPoint.lng, stopPoint.lat],
+          offset: new AMap.Pixel(-10, -10),
+        });
+        marker.setMap(mapInstance);
+        stopMarker.push(marker)
+      }
+    }
+
+    // 刷新轨迹 canvas
+    if (trajectoryLayerInstance && mapInstance) {
+      if (typeof trajectoryLayerInstance.reFresh === 'function') {
+        trajectoryLayerInstance.reFresh();
+      } else {
+        trajectoryLayerInstance.setMap(null);
+        trajectoryLayerInstance.setMap(mapInstance);
+      }
+    }
+  } catch (err) {
+    console.error('[stageFlags] 重跑失败', err)
+  } finally {
+    stageFlagsRerunning.value = false
+  }
+}
+
 async function initMap() {
   var antResults = []
 
@@ -225,37 +318,8 @@ async function initMap() {
       openDebug:true,
     })
     const staticPoints = await GpsPathTransfigure.optimize(pathParam);
-    const {
-      finalPoints,
-      trajectoryPoints,
-      stopPoints,
-      swallowDebug: swallow_debug,
-      center,
-      zoom,
-      segmentInfo,
-      startPoint,
-      endPoint,
-      moveAvgSpeed: move_avg_speed,
-      avgSpeed: speed_avg,
-      totalMileage: mileage_total,
-      turnAngleSeries: turn_angle_series,
-      driftObservationMeta: drift_observation_meta
-    } = staticPoints;
-    segmentInfoData.value = segmentInfo
-    playPoints = finalPoints
-    avgSpeed.value = speed_avg
-    moveAvgSpeed.value = move_avg_speed
-    totalMileage.value = parseFloat(mileage_total / 1000).toFixed(2)
-    turnAngleSeries.value = Array.isArray(turn_angle_series) ? turn_angle_series : []
-    driftObservationMeta.value = drift_observation_meta || null
-    swallowDebug.value = swallow_debug || null
-    swallowUnexpectedCount.value = Array.isArray(swallowDebug.value?.unexpectedMissingPoints)
-      ? swallowDebug.value.unexpectedMissingPoints.length
-      : 0
-    stopTailReplacedCount.value = Array.isArray(swallowDebug.value?.stopTailReplacedPoints)
-      ? swallowDebug.value.stopTailReplacedPoints.length
-      : 0
-    gpsEndTrim.value = Number.isFinite(swallowDebug.value?.gpsEndTrim) ? swallowDebug.value.gpsEndTrim : 0
+    const { stopPoints } = applyOptimizeResult(staticPoints);
+    const { center, zoom, startPoint, endPoint } = staticPoints;
 
     var map = new AMap.Map('amapContainer', {
       resizeEnable: true,
@@ -373,7 +437,7 @@ async function initMap() {
     };
 
     const drawOptimizedPath = (ctx) => {
-      trajectoryPoints.forEach(item => {
+      (optimizedTrajectoryPoints || []).forEach(item => {
         const path = item.path;
         if (!path || path.length < 2) return;
 

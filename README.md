@@ -222,6 +222,8 @@ flowchart TD
 
 - 停留点输出形式：停留区间点集会被替换为一个**地理质心（centroid）**点，并携带 `startPosition/endPosition/startTime/endTime/stopTimeSeconds` 等停留语义字段。
 - 密度聚类二次判定：对每个候选区间内的点做 **DBSCAN** 并计算密度分数，低于阈值则释放为普通点（避免把“漂移但不集中”的点误判为停留）。
+- 空间闸门（密度之后）：用质心半径 P90 与首尾净位移限制停留空间尺度；超限整段释放，防止大跨度伪停留被质心塌缩成直线（全天原地停滞因空间紧致不受影响）。
+- 合并桥接检测：两停留候选中心虽近、时间间隔虽短，若中间 gap 路径或偏离过大则禁止合并，避免同地往返吞掉运动段。
 - 异常毛刺处理：通过 **IQR** 检测极端跳点，执行剔除或切段，降低里程与速度的系统性偏差。
 
 ## 配置参数（按代码实现整理）
@@ -239,6 +241,7 @@ flowchart TD
 | `defaultZoom`       | `Number`  | `16`                  | zoom 回退值         |
 | `useUniApp`         | `Boolean` | `false`               | 是否使用 uniapp 请求方式 |
 | `openDebug`         | `Boolean` | `false`               | 是否输出调试日志         |
+| `stageFlags`        | `Object`  | 全开                  | **内部调试**：管线阶段 / `driftObserveSteps` 子步骤开关；正式业务保持默认即可 |
 
 
 ### 2) 异常识别与统计
@@ -293,6 +296,9 @@ flowchart TD
 | `driftObserveAbsAngleHigh` / `driftObserveAbsAngleLow`       | `60` / `35`     | 固定角度 fallback 阈值                                                                   |
 | `driftObserveMergeDistanceThresholdMeters`                   | `70`            | 区间合并距离阈值（米）                                                                        |
 | `driftObserveMergeGapMaxMinutes`                             | `30`            | 区间合并时间间隔阈值（分钟）                                                                     |
+| `driftObserveMergeBridgeGuardEnabled`                        | `true`          | 合并时是否检测中间 gap 桥接（路径/偏离超限则禁止合并，避免吞运动段）                                              |
+| `driftObserveMergeMaxGapPathMeters`                          | `200`           | 合并桥接：两区间 gap 累计折线路径上限（米）                                                            |
+| `driftObserveMergeMaxGapExcursionMeters`                     | `100`           | 合并桥接：gap 内点相对左侧停留中心的最大偏离上限（米）                                                      |
 | `driftObserveMinStopDurationMinutes`                         | `15`            | 最短停留时长阈值（分钟）                                                                       |
 | `driftObserveGpsEndTrim`                                     | `10`            | 停留区间映射到 GPS 索引时，末端向前裁剪点数                                                           |
 | `driftObserveDensityScoreEnabled`                            | `true`          | 是否启用 DBSCAN 密度二次判定                                                                 |
@@ -300,6 +306,9 @@ flowchart TD
 | `driftObserveDensitySampleTriggerCount`                      | `200`           | 密度观测触发采样阈值                                                                         |
 | `driftObserveDensityMaxPoints`                               | `300`           | 密度观测最大点数                                                                           |
 | `driftObserveDensityScoreThreshold`                          | `0.6`           | 密度分数释放阈值                                                                           |
+| `driftObserveSpatialGuardEnabled`                            | `true`          | 密度之后：是否启用空间尺度闸门（超限整段释放）                                                              |
+| `driftObserveMaxStopRadiusMeters`                            | `100`           | 空间闸门：区间内点到地理质心距离的 P90 上限（米）                                                          |
+| `driftObserveMaxStopDisplacementMeters`                      | `200`           | 空间闸门：区间 GPS 映射段首尾点直线距离上限（米）                                                         |
 | `driftObserveLowSpeedCandidateEnabled`                       | `true`          | 第一层：是否启用低速候选（low-speed signal）参与停留候选区间识别                                           |
 | `driftObserveLowSpeedThresholdKmh`                           | `5`             | 第一层：低速阈值（km/h），原始速度 <= 该值视为低速点（依赖 `p`）                                             |
 | `driftObserveLowSpeedRatioThreshold`                         | `0.65`          | 第一层：窗口内低速点占比阈值，达到后命中低速候选                                                           |
@@ -415,8 +424,9 @@ import ProgressChart from 'gpspathtransfigure/src/component/ProgressChart.vue';
 
 开启 `openDebug: true` 时，控制台会输出停留建模相关日志；返回值会额外带上 `trace`：
 
-- `trace.stages`：按管线顺序记录每步的 `stage` / `summary` / `pointsIn` / `pointsOut`（及可选 `details`）。
+- `trace.stages`：按管线顺序记录每步的 `stage` / `summary` / `pointsIn` / `pointsOut`（及可选 `details`），并带 `enabled` / `skipped` / `forced`（配合 `stageFlags`）。
 - `trace.context`：`deltaTSeconds`、`payloadDegrade`、`mergedIntervalCount`、`finalPoints`、`stopPoints` 等摘要。
+- `stageFlags`（含 `driftObserveSteps`）为**内部调试开关**：可旁路 skippable 阶段/子步骤做对比观测；`required` 阶段关掉也会强制执行。默认全开，正式业务勿当生产调参。demo「调试数据」窗可勾选后重跑。
 
 若已接入 Δt 估计，控制台还会看到：
 

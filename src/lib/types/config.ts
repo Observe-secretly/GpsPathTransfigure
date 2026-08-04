@@ -1,4 +1,36 @@
 /**
+ * 漂移观测子步骤开关（内部调试用，默认全开）。
+ *
+ * <p>与旧 {@code driftObserve*Enabled} 做 AND；payload degrade 仍可关掉低速/反证。
+ */
+export type DriftObserveStepsFlags = {
+  seriesAndThreshold: boolean;
+  directionIntervals: boolean;
+  lowSpeedIntervals: boolean;
+  combineCandidates: boolean;
+  motionReject: boolean;
+  durationSpatialMerge: boolean;
+  densityScore: boolean;
+  spatialGuard: boolean;
+  annotateSeries: boolean;
+};
+
+/**
+ * 管线阶段调试开关（内部调试用，默认全开）。
+ *
+ * <p>required 阶段关掉也会强制跑；详见 stageRegistry。
+ */
+export type StageFlags = {
+  normalize: boolean;
+  noise: boolean;
+  prepareContext: boolean;
+  driftObserve: boolean;
+  stopReplace: boolean;
+  finalize: boolean;
+  driftObserveSteps: DriftObserveStepsFlags;
+};
+
+/**
  * 库运行时配置（扁平结构，与历史 {@code conf()} API 兼容）。
  *
  * <p>漂移观测相关键以 {@code driftObserve*} 为前缀；通过 {@link conf} 合并覆盖。
@@ -47,6 +79,12 @@ export type LibraryConfig = {
   useUniApp: boolean;
   /** 调试日志 + 返回 {@code trace} */
   openDebug: boolean;
+
+  /**
+   * 内部调试：管线 / 漂移子步骤开关。
+   * 正式业务请保持默认全开，勿当生产调参。
+   */
+  stageFlags: StageFlags;
 
   driftObserveUseDeltaTAdaptiveParams: boolean;
   driftObserveWindowSize: number;

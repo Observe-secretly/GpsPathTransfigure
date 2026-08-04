@@ -13,8 +13,71 @@
       <button class="stoppoint-debug-close" type="button" @click="debugVisible = false">×</button>
     </div>
     <div class="stoppoint-debug-body">
+      <!-- 管线阶段开关：拧完会通知父组件 conf + 重跑 optimize -->
+      <div class="stoppoint-summary">
+        <div class="stoppoint-summary-title">管线阶段开关（内部调试）</div>
+        <div class="stage-flag-grid">
+          <label
+            v-for="stage in pipelineStages"
+            :key="stage.id"
+            class="stage-flag-item"
+            :title="stage.bypassNoteZh"
+          >
+            <input
+              type="checkbox"
+              :checked="localFlags[stage.id] !== false"
+              :disabled="stage.capability === 'required' || rerunning"
+              @change="onPipelineToggle(stage.id, $event.target.checked)"
+            />
+            <span class="stage-flag-label">
+              {{ stage.labelZh }}
+              <span v-if="stage.capability === 'required'" class="stage-flag-tag">必跑</span>
+            </span>
+          </label>
+        </div>
+      </div>
+
+      <!-- drift 子步骤：整阶关掉时禁用 -->
+      <div class="stoppoint-summary">
+        <div class="stoppoint-summary-title">漂移观测子步骤</div>
+        <div class="stage-flag-hint" v-if="localFlags.driftObserve === false">
+          整阶「漂移观测」已关闭，子步骤不会执行。
+        </div>
+        <div class="stage-flag-grid">
+          <label
+            v-for="step in driftSteps"
+            :key="step.id"
+            class="stage-flag-item"
+            :title="step.bypassNoteZh"
+          >
+            <input
+              type="checkbox"
+              :checked="localFlags.driftObserveSteps[step.id] !== false"
+              :disabled="
+                step.capability === 'required' ||
+                localFlags.driftObserve === false ||
+                rerunning
+              "
+              @change="onDriftStepToggle(step.id, $event.target.checked)"
+            />
+            <span class="stage-flag-label">
+              {{ step.labelZh }}
+              <span v-if="step.capability === 'required'" class="stage-flag-tag">必跑</span>
+            </span>
+          </label>
+        </div>
+        <button
+          class="stage-flag-apply"
+          type="button"
+          :disabled="rerunning || !dirty"
+          @click="applyFlags"
+        >
+          {{ rerunning ? '重跑中…' : dirty ? '应用并重跑' : '已是最新' }}
+        </button>
+      </div>
+
       <div v-if="summary" class="stoppoint-summary">
-        <div class="stoppoint-summary-title">候选识别摘要</div>
+        <div class="stoppoint-summary-title">候选识别摘要（生效值）</div>
         <div class="stoppoint-summary-grid">
           <div class="stoppoint-summary-item">
             <span class="k">低速候选开关</span>
@@ -63,6 +126,14 @@
           <div class="stoppoint-summary-item">
             <span class="k">运动反证释放点数</span>
             <span class="v">{{ summary.motionRejectedPointCount }}</span>
+          </div>
+          <div class="stoppoint-summary-item" v-if="summary.spatialGuardEnabled != null">
+            <span class="k">空间闸门</span>
+            <span class="v">{{ summary.spatialGuardEnabled ? '开启' : '关闭' }}</span>
+          </div>
+          <div class="stoppoint-summary-item" v-if="summary.densityScoreEnabled != null">
+            <span class="k">密度二次判定</span>
+            <span class="v">{{ summary.densityScoreEnabled ? '开启' : '关闭' }}</span>
           </div>
         </div>
       </div>
@@ -144,13 +215,41 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, computed } from 'vue';
+import { ref, onMounted, onUnmounted, computed, reactive, watch } from 'vue';
 import TurnAngleChart from './TurnAngleChart.vue';
+import {
+  getStageRegistry,
+  getDriftObserveStepRegistry,
+  DEFAULT_STAGE_FLAGS,
+  getConfig
+} from '/src/lib/index.ts';
 
 const props = defineProps({
   turnAngleSeries: { type: Array, default: () => [] },
-  driftObservationMeta: { type: Object, default: null }
+  driftObservationMeta: { type: Object, default: null },
+  /** 父组件重跑中时禁用按钮 */
+  rerunning: { type: Boolean, default: false }
 });
+
+const emit = defineEmits(['stageFlagsChange']);
+
+const pipelineStages = getStageRegistry();
+const driftSteps = getDriftObserveStepRegistry();
+
+function cloneDefaultFlags() {
+  const cfg = getConfig()?.stageFlags;
+  return {
+    ...DEFAULT_STAGE_FLAGS,
+    ...(cfg || {}),
+    driftObserveSteps: {
+      ...DEFAULT_STAGE_FLAGS.driftObserveSteps,
+      ...((cfg && cfg.driftObserveSteps) || {})
+    }
+  };
+}
+
+const localFlags = reactive(cloneDefaultFlags());
+const dirty = ref(false);
 
 const summary = computed(() => props.driftObservationMeta?.driftObservationSummary || null);
 
@@ -167,6 +266,31 @@ let dragOffset = { x: 0, y: 0 };
 
 function toggleDebug() {
   debugVisible.value = !debugVisible.value;
+}
+
+function onPipelineToggle(id, checked) {
+  localFlags[id] = checked;
+  dirty.value = true;
+}
+
+function onDriftStepToggle(id, checked) {
+  localFlags.driftObserveSteps[id] = checked;
+  dirty.value = true;
+}
+
+function applyFlags() {
+  // 拷一份纯对象给父组件，避免 reactive 代理传来传去
+  const payload = {
+    normalize: localFlags.normalize !== false,
+    noise: localFlags.noise !== false,
+    prepareContext: localFlags.prepareContext !== false,
+    driftObserve: localFlags.driftObserve !== false,
+    stopReplace: localFlags.stopReplace !== false,
+    finalize: localFlags.finalize !== false,
+    driftObserveSteps: { ...localFlags.driftObserveSteps }
+  };
+  dirty.value = false;
+  emit('stageFlagsChange', payload);
 }
 
 function startDrag(e) {
@@ -201,6 +325,18 @@ onUnmounted(() => {
   window.removeEventListener('mousemove', onDragMove);
   window.removeEventListener('mouseup', onDragEnd);
 });
+
+// 重跑结束后若父组件改了全局 conf，可再同步一次（可选）
+watch(
+  () => props.rerunning,
+  (v, old) => {
+    if (old === true && v === false) {
+      const next = cloneDefaultFlags();
+      Object.assign(localFlags, next);
+      localFlags.driftObserveSteps = { ...next.driftObserveSteps };
+    }
+  }
+);
 </script>
 
 <style scoped>
@@ -313,6 +449,58 @@ onUnmounted(() => {
 .stoppoint-summary-item .v {
   font-weight: 600;
   color: #111827;
+}
+
+.stage-flag-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px 10px;
+}
+
+.stage-flag-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  color: #374151;
+  cursor: pointer;
+}
+
+.stage-flag-label {
+  line-height: 1.35;
+}
+
+.stage-flag-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #e5e7eb;
+  color: #4b5563;
+  font-size: 10px;
+}
+
+.stage-flag-hint {
+  font-size: 11px;
+  color: #b45309;
+  margin-bottom: 8px;
+}
+
+.stage-flag-apply {
+  margin-top: 10px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 8px;
+  padding: 6px 12px;
+  background: #111827;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.stage-flag-apply:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .stoppoint-chart-card {

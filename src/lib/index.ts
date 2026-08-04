@@ -18,6 +18,20 @@ export type { OptimizeResult, OptimizeTrace, TraceStageEntry } from "./types/opt
 export { getConfig, conf, setLanguage } from "./config/index.js";
 export { optimize } from "./pipeline/optimize.js";
 export {
+  getStageRegistry,
+  getDriftObserveStepRegistry,
+  DEFAULT_STAGE_FLAGS,
+  mergeStageFlags
+} from "./pipeline/stageRegistry.js";
+export type {
+  StageCapability,
+  PipelineStageId,
+  DriftObserveStepId,
+  StageRegistryEntry,
+  DriftStepRegistryEntry
+} from "./pipeline/stageRegistry.js";
+export type { StageFlags, DriftObserveStepsFlags } from "./types/config.js";
+export {
   parseGpsExtraPayload,
   normalizePayloadHex14,
   isPayloadSatOnlyPlaceholder,

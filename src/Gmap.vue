@@ -4,7 +4,12 @@
         <TrajectoryPanel :mode="trajectoryViewMode" :collapsed="isSidePanelCollapsed" :segments="segmentInfoData"
             @changeMode="setTrajectoryViewMode" @toggleCollapsed="toggleSidePanel" />
 
-        <StopPointDebugPanel :turnAngleSeries="turnAngleSeries" :driftObservationMeta="driftObservationMeta" />
+        <StopPointDebugPanel
+            :turnAngleSeries="turnAngleSeries"
+            :driftObservationMeta="driftObservationMeta"
+            :rerunning="stageFlagsRerunning"
+            @stageFlagsChange="handleStageFlagsChange"
+        />
 
         <div class="map-legend">
             <div class="legend-item">
@@ -80,6 +85,9 @@
 
     const turnAngleSeries = ref([])
     const driftObservationMeta = ref(null)
+    const stageFlagsRerunning = ref(false)
+    /** 缓存 AdvancedMarkerElement 构造器，调试重跑时重建停留点用 */
+    let AdvancedMarkerElementCtor = null
 
     const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
     const script = document.createElement('script');
@@ -275,6 +283,74 @@
     }
   }
 
+  /**
+   * 把 optimize 结果写回页面状态。
+   */
+  function applyOptimizeResult(staticPoints) {
+    const {
+      finalPoints,
+      stopPoints,
+      trajectoryPoints,
+      segmentInfo,
+      moveAvgSpeed: move_avg_speed,
+      avgSpeed: speed_avg,
+      totalMileage: mileage_total,
+      turnAngleSeries: turn_angle_series,
+      driftObservationMeta: drift_observation_meta
+    } = staticPoints;
+    moveAvgSpeed.value = move_avg_speed
+    avgSpeed.value = speed_avg
+    totalMileage.value = Number((mileage_total / 1000).toFixed(2));
+    segmentInfoData.value = segmentInfo
+    playPoints = finalPoints
+    turnAngleSeries.value = Array.isArray(turn_angle_series) ? turn_angle_series : []
+    driftObservationMeta.value = drift_observation_meta || null
+    optimizedTrajectoryPoints = trajectoryPoints || []
+    return { stopPoints }
+  }
+
+  /**
+   * 调试窗改了 stageFlags 后重跑当前轨迹。
+   */
+  async function handleStageFlagsChange(stageFlags) {
+    if (!rawPathPoints || !rawPathPoints.length) return
+    stageFlagsRerunning.value = true
+    try {
+      await GpsPathTransfigure.conf({ stageFlags, openDebug: true })
+      const staticPoints = await GpsPathTransfigure.optimize(rawPathPoints)
+      const { stopPoints } = applyOptimizeResult(staticPoints)
+
+      // 重建停留点
+      hideStopMarker()
+      stopMarker.forEach((m) => {
+        if (m) m.map = null
+      })
+      stopMarker = []
+      if (map && AdvancedMarkerElementCtor && Array.isArray(stopPoints)) {
+        stopPoints.forEach((item) => {
+          const beachFlagImg = document.createElement("img");
+          beachFlagImg.src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAABbElEQVR4AaRTMU4DMRAcW5wSCaTQpSTPyFPSUtBRhJeQgo4iLU+5Z0BJBxJIiUAxM3t3iaN4cwGszHk9uzNeO3cRzkhLDNMjxoYHXCVB63tcJsKR4cAwLRsjfGKMNYaGTq11hREI26BgHLtazUkFnZGIPlQYmSari11siYq7d8SpMzWmbeujZiOqP5hJLFCbeFUKox66E5v/8/huGopJ9+YZJUyxwRPx3GLulerPS+yy6dCrSjQDpll6bsbaKCO3IbuMuMBgS+TBBn43yc9FtYry8A33u96p+Z4eP/Ku9OQo8sArp7p2eNELPQ4wwMrvMKAsAkdEOfeBdcQZ3lEaATW/9AlTubhGwIyc+4vhGqsjxwZNF8SkxYyGtecW7vDWHNnr0lOW+C/YSc0wqMuWKNX2ctQGdqc6M1RgBBOKfwVqTNuKtoZaW4IFinvBVwTneDVNVrxnKF4F4RYvkLEgoRKCYkFGNzTTVYnP8AMAAP//yejrrQAAAAZJREFUAwB+QHGCeIqbugAAAABJRU5ErkJggg==";
+          beachFlagImg.style = 'width:20px;'
+          beachFlagImg.style.transform = "translate(5px, 10px)";
+          const marker = new AdvancedMarkerElementCtor({
+            map,
+            position: { lat: item.lat, lng: item.lng },
+            content: beachFlagImg,
+          });
+          stopMarker.push(marker)
+        })
+      }
+
+      // 重画优化轨迹折线
+      clearOptimizedPolylines()
+      renderTrajectories()
+    } catch (err) {
+      console.error('[stageFlags] 重跑失败', err)
+    } finally {
+      stageFlagsRerunning.value = false
+    }
+  }
+
     //定义一些常量
     var x_PI = 3.14159265358979324 * 3000.0 / 180.0;
     var PI = 3.1415926535897932384626;
@@ -365,16 +441,11 @@
             pathColorOptimize:true,
         })
         const staticPoints = await GpsPathTransfigure.optimize(pathParam);
-        const { finalPoints, stopPoints,trajectoryPoints,center, zoom ,segmentInfo,startPoint,endPoint,moveAvgSpeed:move_avg_speed,avgSpeed: speed_avg,totalMileage: mileage_total,samplePoints,turnAngleSeries:turn_angle_series, driftObservationMeta: drift_observation_meta} = staticPoints;
-        moveAvgSpeed.value = move_avg_speed
-        avgSpeed.value = speed_avg
-        totalMileage.value = Number((mileage_total/1000).toFixed(2));
-        segmentInfoData.value = segmentInfo
-        playPoints = finalPoints
-        turnAngleSeries.value = Array.isArray(turn_angle_series) ? turn_angle_series : []
-        driftObservationMeta.value = drift_observation_meta || null
+        const { stopPoints } = applyOptimizeResult(staticPoints);
+        const { center, zoom, startPoint, endPoint } = staticPoints;
         const { Map } = await google.maps.importLibrary("maps");
         const { AdvancedMarkerElement } = await google.maps.importLibrary("marker");
+        AdvancedMarkerElementCtor = AdvancedMarkerElement;
 
         map = new Map(document.getElementById("gmapContainer"), {
             center: { lat: center.lat, lng: center.lng},
@@ -389,7 +460,6 @@
             strokeOpacity: 1,// 透明度
             strokeColor: '#959595',
         };
-        optimizedTrajectoryPoints = trajectoryPoints
         renderTrajectories()
         
         stopPoints.map(item=>{

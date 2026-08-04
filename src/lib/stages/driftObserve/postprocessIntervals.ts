@@ -7,6 +7,7 @@ import { calculateMilliseconds } from "../../utils/runtime.js";
 import { getConfig } from "../../config/index.js";
 import { pickDistinctRandomColor } from "./colors.js";
 import { deriveIntervalSourceLabel } from "./mergeCandidates.js";
+import { mapIntervalToGps } from "./mapIntervalToGps.js";
 
 /**
  * 构建区间时间/中心快照（用于合并与时长过滤）。
@@ -57,7 +58,103 @@ function normalizeIntervalRanges(intervals, maxIndex) {
     .sort((a, b) => a.startIndex - b.startIndex);
 }
 
-function canMergeIntervals(leftRange, rightRange, turnAngleSeries, gpsPoints, driftConfig) {
+/**
+ * 测量两候选区间之间的 gap 桥接尺度（路径长 / 相对左中心偏离）。
+ *
+ * <p>gap 取 turnAngle 索引 {@code (left.end+1)..(right.start-1)}；空 gap 返回 pathLen=0。
+ *
+ * @returns {{ pathLen:number, excursion:number, gapPointCount:number, empty:boolean }}
+ */
+export function measureMergeGap(leftRange, rightRange, turnAngleSeries, gpsPoints, leftCenter) {
+  const gapStart = (leftRange?.endIndex ?? -1) + 1;
+  const gapEnd = (rightRange?.startIndex ?? 0) - 1;
+  if (gapEnd < gapStart) {
+    return { pathLen: 0, excursion: 0, gapPointCount: 0, empty: true };
+  }
+
+  const { gpsStartIndex, gpsEndIndex } = mapIntervalToGps(
+    { startIndex: gapStart, endIndex: gapEnd },
+    gpsPoints.length,
+    0 // gap 不做 gpsEndTrim，避免把桥接点裁掉
+  );
+  const segment = gpsPoints.slice(gpsStartIndex, gpsEndIndex + 1);
+  if (!segment.length) {
+    return { pathLen: 0, excursion: 0, gapPointCount: 0, empty: true };
+  }
+
+  let pathLen = 0;
+  for (let i = 1; i < segment.length; i++) {
+    pathLen += calculateDistance(segment[i - 1], segment[i]);
+  }
+
+  const center = leftCenter || {
+    lat: 0,
+    lng: 0
+  };
+  let excursion = 0;
+  if (Number.isFinite(center.lat) && Number.isFinite(center.lng)) {
+    for (const p of segment) {
+      if (p && Number.isFinite(p.lat) && Number.isFinite(p.lng)) {
+        excursion = Math.max(excursion, calculateDistance(center, p));
+      }
+    }
+  }
+
+  return {
+    pathLen,
+    excursion,
+    gapPointCount: segment.length,
+    empty: false
+  };
+}
+
+/**
+ * 是否因 gap 桥接过大而禁止合并。
+ *
+ * @returns {{ blocked:boolean, reason:string, metrics:ReturnType<typeof measureMergeGap>|null }}
+ */
+export function shouldBlockMergeForBridge(
+  leftRange,
+  rightRange,
+  turnAngleSeries,
+  gpsPoints,
+  leftCenter,
+  driftConfig
+) {
+  if (driftConfig?.mergeBridgeGuardEnabled === false) {
+    return { blocked: false, reason: "guard_disabled", metrics: null };
+  }
+
+  const metrics = measureMergeGap(
+    leftRange,
+    rightRange,
+    turnAngleSeries,
+    gpsPoints,
+    leftCenter
+  );
+  if (metrics.empty) {
+    return { blocked: false, reason: "empty_gap", metrics };
+  }
+
+  const maxPath = Number(driftConfig.mergeMaxGapPathMeters);
+  const maxExcursion = Number(driftConfig.mergeMaxGapExcursionMeters);
+  if (Number.isFinite(maxPath) && maxPath >= 0 && metrics.pathLen > maxPath) {
+    return { blocked: true, reason: "gap_path_exceeded", metrics };
+  }
+  if (
+    Number.isFinite(maxExcursion) &&
+    maxExcursion >= 0 &&
+    metrics.excursion > maxExcursion
+  ) {
+    return { blocked: true, reason: "gap_excursion_exceeded", metrics };
+  }
+  return { blocked: false, reason: "ok", metrics };
+}
+
+/**
+ * 两区间是否可合并（中心距 + 时间间隔 + 可选桥接检测）。
+ */
+export function canMergeIntervals(leftRange, rightRange, turnAngleSeries, gpsPoints, driftConfig) {
   const leftSnapshot = buildIntervalSnapshot(leftRange, turnAngleSeries, gpsPoints);
   const rightSnapshot = buildIntervalSnapshot(rightRange, turnAngleSeries, gpsPoints);
   if (!leftSnapshot || !rightSnapshot) return false;
@@ -69,10 +166,22 @@ function canMergeIntervals(leftRange, rightRange, turnAngleSeries, gpsPoints, dr
     leftSnapshot.endTime && rightSnapshot.startTime
       ? calculateMilliseconds(leftSnapshot.endTime, rightSnapshot.startTime) / (1000 * 60)
       : Number.POSITIVE_INFINITY;
-  return (
-    distance <= driftConfig.mergeDistanceThresholdMeters &&
-    gapMinutes <= driftConfig.mergeGapMaxMinutes
+  if (
+    distance > driftConfig.mergeDistanceThresholdMeters ||
+    gapMinutes > driftConfig.mergeGapMaxMinutes
+  ) {
+    return false;
+  }
+
+  const bridge = shouldBlockMergeForBridge(
+    leftRange,
+    rightRange,
+    turnAngleSeries,
+    gpsPoints,
+    { lat: leftSnapshot.centerLat, lng: leftSnapshot.centerLng },
+    driftConfig
   );
+  return !bridge.blocked;
 }
 
 function unionSourceTags(a, b) {

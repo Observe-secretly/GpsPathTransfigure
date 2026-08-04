@@ -12,7 +12,18 @@ export type TraceStageEntry = {
   pointsIn: number;
   /** 离开该阶段时的点数 */
   pointsOut: number;
-  /** 结构化细节 */
+  /**
+   * 用户期望是否开启（来自 stageFlags；缺省 true）。
+   * 与 skipped/forced 配合：想关但 required 时仍会跑并标 forced。
+   */
+  enabled?: boolean;
+  /** 是否真正跳过未执行算法（skippable 且关掉） */
+  skipped?: boolean;
+  /** required 阶段被关掉时仍强制执行 */
+  forced?: boolean;
+  /** 跳过或强制时的简短原因 */
+  skipReason?: string;
+  /** 结构化细节（driftObserve 可含 details.steps 子步骤摘要） */
   details?: unknown;
   /** 同阶段多余 diagnostics */
   extra?: unknown[];
