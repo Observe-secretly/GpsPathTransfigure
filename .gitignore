@@ -2,3 +2,4 @@ node_modules/.vite/deps
 node_modules
 dist
 .tmp
+.npmrc
