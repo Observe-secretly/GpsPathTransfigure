@@ -14,6 +14,28 @@ const dts = `export type GpsPoint = {
   [key: string]: unknown;
 };
 
+export type DriftObserveStepsFlags = {
+  seriesAndThreshold: boolean;
+  directionIntervals: boolean;
+  lowSpeedIntervals: boolean;
+  combineCandidates: boolean;
+  motionReject: boolean;
+  durationSpatialMerge: boolean;
+  densityScore: boolean;
+  spatialGuard: boolean;
+  annotateSeries: boolean;
+};
+
+export type StageFlags = {
+  normalize: boolean;
+  noise: boolean;
+  prepareContext: boolean;
+  driftObserve: boolean;
+  stopReplace: boolean;
+  finalize: boolean;
+  driftObserveSteps: DriftObserveStepsFlags;
+};
+
 export type LibraryConfig = {
   abnormalPointRatio: number;
   IQRThreshold: number;
@@ -36,6 +58,7 @@ export type LibraryConfig = {
   samplePointsNum: number;
   useUniApp: boolean;
   openDebug: boolean;
+  stageFlags: StageFlags;
   driftObserveUseDeltaTAdaptiveParams: boolean;
   driftObserveWindowSize: number;
   driftObserveStartStreak: number;
@@ -52,6 +75,9 @@ export type LibraryConfig = {
   driftObserveAbsAngleLow: number;
   driftObserveMergeDistanceThresholdMeters: number;
   driftObserveMergeGapMaxMinutes: number;
+  driftObserveMergeBridgeGuardEnabled: boolean;
+  driftObserveMergeMaxGapPathMeters: number;
+  driftObserveMergeMaxGapExcursionMeters: number;
   driftObserveMinStopDurationMinutes: number;
   driftObserveGpsEndTrim: number;
   driftObserveDensityScoreEnabled: boolean;
@@ -60,6 +86,9 @@ export type LibraryConfig = {
   driftObserveDensitySampleTriggerCount: number;
   driftObserveDensityMaxPoints: number;
   driftObserveDensityScoreThreshold: number;
+  driftObserveSpatialGuardEnabled: boolean;
+  driftObserveMaxStopRadiusMeters: number;
+  driftObserveMaxStopDisplacementMeters: number;
   driftObserveLowSpeedCandidateEnabled: boolean;
   driftObserveLowSpeedThresholdKmh: number;
   driftObserveLowSpeedRatioThreshold: number;
@@ -82,6 +111,10 @@ export type TraceStageEntry = {
   summary?: string;
   pointsIn: number;
   pointsOut: number;
+  enabled?: boolean;
+  skipped?: boolean;
+  forced?: boolean;
+  skipReason?: string;
   details?: unknown;
   extra?: unknown[];
 };
@@ -135,10 +168,54 @@ export type StageOutput<TArt = Record<string, unknown>> = {
   diagnostics?: StageDiagnostics[];
 };
 
+export type StageCapability = "required" | "skippable";
+
+export type PipelineStageId =
+  | "normalize"
+  | "noise"
+  | "prepareContext"
+  | "driftObserve"
+  | "stopReplace"
+  | "finalize";
+
+export type DriftObserveStepId =
+  | "seriesAndThreshold"
+  | "directionIntervals"
+  | "lowSpeedIntervals"
+  | "combineCandidates"
+  | "motionReject"
+  | "durationSpatialMerge"
+  | "densityScore"
+  | "spatialGuard"
+  | "annotateSeries";
+
+export type StageRegistryEntry = {
+  id: PipelineStageId;
+  labelZh: string;
+  capability: StageCapability;
+  bypassNoteZh: string;
+};
+
+export type DriftStepRegistryEntry = {
+  id: DriftObserveStepId;
+  labelZh: string;
+  capability: StageCapability;
+  bypassNoteZh: string;
+  legacyEnabledKey?: string;
+};
+
 export declare function getConfig(): LibraryConfig;
 export declare function conf(newConfig?: PartialLibraryConfig): Promise<void>;
 export declare function setLanguage(language: string): void;
 export declare function optimize(originalGpsPoints: GpsPoint[]): Promise<OptimizeResult>;
+
+export declare const DEFAULT_STAGE_FLAGS: StageFlags;
+export declare function getStageRegistry(): readonly StageRegistryEntry[];
+export declare function getDriftObserveStepRegistry(): readonly DriftStepRegistryEntry[];
+export declare function mergeStageFlags(
+  base: unknown,
+  incoming: unknown
+): StageFlags;
 
 export declare function parseGpsExtraPayload(p: unknown): {
   rawSpeed: number | null;

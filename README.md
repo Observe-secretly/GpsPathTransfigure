@@ -82,7 +82,9 @@ npm install gpspathtransfigure
 import GpsPathTransfigure from "gpspathtransfigure"
 ```
 
-发布产物为 `dist/` 下的 ESM + `.d.ts`（TypeScript 源码不进 npm）。本地 demo 开发可直接 `import` `src/lib/index.ts`；若使用仓库根目录 `index.js`，需先执行 `npm run build:lib`。
+发布产物为 `dist/` 下的 ESM + `.d.ts`（TypeScript 源码与 Vue demo 组件不进 npm）。本地 demo 开发可直接 `import` `src/lib/index.ts`；若使用仓库根目录 `index.js`，需先执行 `npm run build:lib`。
+
+> **3.0 相对 2.x**：包入口改为 `dist/index.js`，并附带类型声明。`ProgressChart` 等 Vue 组件不再随 npm 包发布，仅保留在仓库 demo（`src/Amap.vue` / `src/Gmap.vue`）中。主 API `conf` / `optimize` / `setLanguage` 用法不变。
 
 ### 快速开始（最小闭环）
 
@@ -112,18 +114,18 @@ const { finalPoints, trajectoryPoints, stopPoints, segmentInfo } = result;
 
 > 目标：在静止场景中抑制高频漂移，稳定识别停留段，减少“原地乱跳”。
 
-![静止高频抖动样本1](/doc/gps_stationary_high_jitter_1.gif)
-![静止高频抖动样本2](/doc/gps_stationary_high_jitter_2.gif)
-![静止高频抖动样本3](/doc/gps_stationary_high_jitter_3.gif)
+![静止高频抖动样本1](doc/gps_stationary_high_jitter_1.gif)
+![静止高频抖动样本2](doc/gps_stationary_high_jitter_2.gif)
+![静止高频抖动样本3](doc/gps_stationary_high_jitter_3.gif)
 
 
 ### B. 行驶 + 少量抖动（3 组样本）
 
 > 目标：在行驶轨迹中保留运动形态，减少轻微抖动对轨迹平滑性和里程统计的干扰。
 
-![行驶低噪样本1](/doc/gps_moving_low_noise_1.gif)
-![行驶低噪样本2](/doc/gps_moving_low_noise_2.gif)
-![行驶低噪样本3](/doc/gps_moving_low_noise_3.gif)
+![行驶低噪样本1](doc/gps_moving_low_noise_1.gif)
+![行驶低噪样本2](doc/gps_moving_low_noise_2.gif)
+![行驶低噪样本3](doc/gps_moving_low_noise_3.gif)
 
 
 ## 核心功能特性
@@ -341,10 +343,10 @@ flowchart TD
 onMounted(async ()=>{
     var gpsPoint =[
     ......
-    {lon: 14.3908478, lat: 38.3038816, currentTime: '2024-06-27 01:43:36'},
-    {lon: 114.3908478, lat: 38.3038816, currentTime: '2024-06-27 01:46:35'},
-    {lon: 114.3906792, lat: 38.3037608, currentTime: '2024-06-27 01:47:50'},
-    {lon: 114.3906634, lat: 38.3037528, currentTime: '2024-06-27 01:47:55'},
+    {lng: 114.3908478, lat: 38.3038816, currentTime: '2024-06-27 01:43:36'},
+    {lng: 114.3908478, lat: 38.3038816, currentTime: '2024-06-27 01:46:35'},
+    {lng: 114.3906792, lat: 38.3037608, currentTime: '2024-06-27 01:47:50'},
+    {lng: 114.3906634, lat: 38.3037528, currentTime: '2024-06-27 01:47:55'},
     ......
     ]
 
@@ -368,36 +370,14 @@ onMounted(async ()=>{
 
 请注意，在使用此插件时需要异步引用。代码中直接使用finalPoints渲染轨迹即可。若想要渲染停留点标注效果，则渲染所有的stopPoints。渲染带颜色的轨迹请使用trajectoryPoints渲染。高德地图和Google地图的渲染案例请查阅Amap.vue/Gmap.vue源码
 
-## 进度条使用方法
+## 进度条与地图 Demo
 
-```javascript
-<template>
-......
-<ProgressChart :locale="locale" :data="playPoints" :onMove="handleMove" :setPosition="playPosition" sliderImage="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAAXNSR0IArs4c6QAAASBJREFUaEPtltENgkAQRO/q0H6oRNsQ29BK6EfrwGBi4gey9zIsCXH85bG3s7NyU8vOf3Xn/RcLOJ6HfhzLZXKy1nJ93Lp+yVXKRxsiOfDdzOegJRGUj5p/D60F+sUcTsM49+x572brUr6lt/8WQFeC8ukOTAfQPyXlIxHSCkXFt3huAVtMeekMO2AHxAnIK0Q/i5SP9EkC6MVE+ah5ZyEaziif7gBdCcqnC3AWahlxwEhfoRXOl0tYgDxCsYAdEAcovy47QLMN5SOFkgB6MVE+at5ZiGYbyqc7QFeC8ukCnIVaRuwstMKUMktI90BmY621LaB1Ulmc7ADNNpSPhEsC6MVE+ah5ZyGabSif7gBdCcqnC3AWahmxs9AKU8os8QK/SiBAyMIBIAAAAABJRU5ErkJggg==" />
-......
-</template>
-<script setup>
-import ProgressChart from 'gpspathtransfigure/src/component/ProgressChart.vue';
+`ProgressChart` 等 Vue 组件**不随 npm 包发布**（3.0 起仅发布 `dist/` 计算库）。若需要轨迹回放进度条或完整地图集成示例，请克隆本仓库，参考：
 
-  //国际化语言 en/zh(default)
-  let locale = 'en'
-  //用于可播放的轨迹点
-  let playPoints = []
-  //播放位置。这里是轨迹点的下标。修改后可反响控制进度条进度
-  let playPosition = ref(0)
+- `src/component/ProgressChart.vue`：进度条组件
+- `src/Amap.vue` / `src/Gmap.vue`：高德 / Google 地图完整用法（含进度条绑定）
 
-  /**
-   * 拖动进度条时的回调。
-   * @param {*} index 轨迹下标
-   */
-  const handleMove = (index) => {
-  //在这里处理回调。index是轨迹数据下标
-  };
-
-</script>
-```
-
-项目中Amap.vue有完整的使用案例
+本地运行 demo：`npm install && npm run dev`。
 
 ## 返回值说明
 
@@ -436,14 +416,14 @@ import ProgressChart from 'gpspathtransfigure/src/component/ProgressChart.vue';
 
 ### debuggingMode.png：停留点建模调试示意
 
-![停留建模调试示意](/doc/debuggingMode.png)
+![停留建模调试示意](doc/debuggingMode.png)
 
 
 该图用于解释停留点建模过程中的观测信号与区间判断逻辑，适合配合 `openDebug: true` 排查停留误判或漏判。
 
 ### trajectorySegmentation.png：轨迹分段示意
 
-![轨迹分段示意](/doc/trajectorySegmentation.png)
+![轨迹分段示意](doc/trajectorySegmentation.png)
 
 
 该图用于展示轨迹被分解为 `motion` 与 `stopped` 段后的结构化结果，可用于时间轴、分段卡片和行为分析视图。

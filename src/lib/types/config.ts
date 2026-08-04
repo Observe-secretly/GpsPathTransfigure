@@ -102,6 +102,12 @@ export type LibraryConfig = {
   driftObserveAbsAngleLow: number;
   driftObserveMergeDistanceThresholdMeters: number;
   driftObserveMergeGapMaxMinutes: number;
+  /** 合并时是否检测中间 gap 桥接（超限禁止合并） */
+  driftObserveMergeBridgeGuardEnabled: boolean;
+  /** 合并桥接：gap 累计折线路径上限（米） */
+  driftObserveMergeMaxGapPathMeters: number;
+  /** 合并桥接：gap 内点相对左侧停留中心最大偏离（米） */
+  driftObserveMergeMaxGapExcursionMeters: number;
   driftObserveMinStopDurationMinutes: number;
   driftObserveGpsEndTrim: number;
   driftObserveDensityScoreEnabled: boolean;
@@ -110,6 +116,12 @@ export type LibraryConfig = {
   driftObserveDensitySampleTriggerCount: number;
   driftObserveDensityMaxPoints: number;
   driftObserveDensityScoreThreshold: number;
+  /** 密度之后：空间尺度闸门（超限整段释放） */
+  driftObserveSpatialGuardEnabled: boolean;
+  /** 空间闸门：点到质心距离 P90 上限（米） */
+  driftObserveMaxStopRadiusMeters: number;
+  /** 空间闸门：区间首尾直线距离上限（米） */
+  driftObserveMaxStopDisplacementMeters: number;
   driftObserveLowSpeedCandidateEnabled: boolean;
   driftObserveLowSpeedThresholdKmh: number;
   driftObserveLowSpeedRatioThreshold: number;
